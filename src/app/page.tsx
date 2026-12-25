@@ -1,5 +1,7 @@
-import { StorefrontClient } from "@/components/storefront/StorefrontClient";
+import { PublicOrderMenuPage } from "@/components/storefront/PublicOrderMenuPage";
 
-export default function HomePage() {
-  return <StorefrontClient />;
+export const dynamic = "force-dynamic";
+
+export default async function HomePage() {
+  return <PublicOrderMenuPage />;
 }

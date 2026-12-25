@@ -131,19 +131,53 @@ export async function loadPublicCatalogSnapshot(): Promise<PublicCatalogSnapshot
       timeoutPromise,
     ]);
 
-    const settings = settingsSnap.exists
-      ? ({ ...SEED_STORE_SETTINGS, ...(settingsSnap.data() as Partial<StoreSettings>) } as Omit<
-          StoreSettings,
-          "updatedAt"
-        >)
+    const rawSettings = settingsSnap.exists
+      ? (settingsSnap.data() as Record<string, unknown>)
+      : null;
+    const settings: Omit<StoreSettings, "updatedAt"> = rawSettings
+      ? {
+          businessName:
+            typeof rawSettings.businessName === "string"
+              ? rawSettings.businessName
+              : SEED_STORE_SETTINGS.businessName,
+          tagline:
+            typeof rawSettings.tagline === "string"
+              ? rawSettings.tagline
+              : SEED_STORE_SETTINGS.tagline,
+          barangay:
+            typeof rawSettings.barangay === "string"
+              ? rawSettings.barangay
+              : SEED_STORE_SETTINGS.barangay,
+          qrPhStorageUrl:
+            typeof rawSettings.qrPhStorageUrl === "string"
+              ? rawSettings.qrPhStorageUrl
+              : SEED_STORE_SETTINGS.qrPhStorageUrl,
+          qrPhAccountName:
+            typeof rawSettings.qrPhAccountName === "string"
+              ? rawSettings.qrPhAccountName
+              : SEED_STORE_SETTINGS.qrPhAccountName,
+          cutoffTimePht:
+            typeof rawSettings.cutoffTimePht === "string"
+              ? rawSettings.cutoffTimePht
+              : SEED_STORE_SETTINGS.cutoffTimePht,
+          deliveryZones:
+            rawSettings.deliveryZones && typeof rawSettings.deliveryZones === "object"
+              ? (rawSettings.deliveryZones as StoreSettings["deliveryZones"])
+              : SEED_STORE_SETTINGS.deliveryZones,
+        }
       : SEED_STORE_SETTINGS;
 
-    const menuItems =
+    const menuItems: Array<Omit<MenuItem, "updatedAt">> =
       menuSnap.docs.length > 0
-        ? menuSnap.docs.map((doc) => ({
-            id: doc.id,
-            ...(doc.data() as Omit<MenuItem, "id" | "updatedAt">),
-          }))
+        ? menuSnap.docs.map((doc) => {
+            const raw = doc.data() as Record<string, unknown>;
+            const { updatedAt: _ignored, ...rest } = raw;
+            void _ignored;
+            return {
+              id: doc.id,
+              ...(rest as Omit<MenuItem, "id" | "updatedAt">),
+            };
+          })
         : buildSeedCatalogWithCosting().menuItems;
 
     const snapshot: PublicCatalogSnapshot = {
@@ -169,4 +203,55 @@ export function resolveRequestOrigin(request: Request): string {
     return `${scheme}://${host}`;
   }
   return (process.env.NEXT_PUBLIC_APP_URL?.trim() || "http://localhost:3000").replace(/\/+$/, "");
+}
+
+export function resolveAppOrigin(): string {
+  const vercelUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+  if (process.env.NEXT_PUBLIC_APP_URL?.trim()) {
+    return process.env.NEXT_PUBLIC_APP_URL.trim().replace(/\/+$/, "");
+  }
+  if (vercelUrl) {
+    return `https://${vercelUrl.replace(/^https?:\/\//, "").replace(/\/+$/, "")}`;
+  }
+  return "https://silangan-fresh-ulam-hub.vercel.app";
+}
+
+export function buildMenuJsonLd(snapshot: PublicCatalogSnapshot, origin: string) {
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  return {
+    "@context": "https://schema.org",
+    "@type": "FoodEstablishment",
+    name: snapshot.settings.businessName,
+    description: snapshot.settings.tagline,
+    url: `${cleanOrigin}/menu`,
+    areaServed: snapshot.settings.barangay,
+    servesCuisine: "Filipino",
+    hasMenu: {
+      "@type": "Menu",
+      name: `${snapshot.settings.businessName} — Daily Order Menu`,
+      url: `${cleanOrigin}/menu`,
+      hasMenuSection: [
+        {
+          "@type": "MenuSection",
+          name: "Ready-to-Cook & Ready-to-Eat Vacuum-Sealed Ulam",
+          hasMenuItem: snapshot.publicDishes.map((dish) => ({
+            "@type": "MenuItem",
+            identifier: dish.id,
+            name: dish.name,
+            description: `${dish.description} (${dish.baseUnit})`,
+            offers: {
+              "@type": "Offer",
+              priceCurrency: "PHP",
+              price: dish.rtc.pricePerUnit,
+              availability:
+                dish.rtc.status === "active" && dish.rtc.remainingPieceSlots > 0
+                  ? "https://schema.org/InStock"
+                  : "https://schema.org/OutOfStock",
+              url: `${cleanOrigin}/checkout?add=${dish.id}:rtc:1`,
+            },
+          })),
+        },
+      ],
+    },
+  };
 }

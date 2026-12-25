@@ -7,15 +7,26 @@ import { useCart } from "@/components/cart/CartProvider";
 import { InstallPromptCard } from "@/components/pwa/InstallPromptCard";
 import { useStorefrontData } from "@/hooks/useStorefrontData";
 import { formatPhp } from "@/lib/pricing";
-import type { DishMode } from "@/types";
+import type { DishMode, MenuItem, StoreSettings } from "@/types";
 import { CutoffCountdownBanner } from "./CutoffCountdownBanner";
 import { DualModeDishCard } from "./DualModeDishCard";
 import { ExternalAiPlannerButton } from "./ExternalAiPlannerButton";
 
 type CatalogFilter = "all" | DishMode;
 
-export function StorefrontClient() {
-  const { settings, menuItems, loading, isDemoMode } = useStorefrontData();
+export interface StorefrontClientProps {
+  initialSettings?: StoreSettings;
+  initialMenuItems?: MenuItem[];
+}
+
+export function StorefrontClient({
+  initialSettings,
+  initialMenuItems,
+}: StorefrontClientProps = {}) {
+  const { settings, menuItems, loading, isDemoMode } = useStorefrontData({
+    initialSettings,
+    initialMenuItems,
+  });
   const { totalItemsCount, totalRtcPouches, totalRtePouches, subtotal } = useCart();
   const [filter, setFilter] = useState<CatalogFilter>("all");
 

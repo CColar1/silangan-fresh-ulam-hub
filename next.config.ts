@@ -51,6 +51,29 @@ const nextConfig: NextConfig = {
         ],
       },
       {
+        source: "/api/menu",
+        headers: [
+          ...SECURITY_HEADERS,
+          { key: "Access-Control-Allow-Origin", value: "*" },
+          { key: "Cache-Control", value: "public, max-age=60, stale-while-revalidate=120" },
+        ],
+      },
+      {
+        source: "/llms.txt",
+        headers: [
+          ...SECURITY_HEADERS,
+          { key: "Access-Control-Allow-Origin", value: "*" },
+          { key: "Cache-Control", value: "public, max-age=60, stale-while-revalidate=120" },
+        ],
+      },
+      {
+        source: "/menu",
+        headers: [
+          ...SECURITY_HEADERS,
+          { key: "X-Robots-Tag", value: "index, follow" },
+        ],
+      },
+      {
         source: "/manifest.webmanifest",
         headers: [
           {

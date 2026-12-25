@@ -19,6 +19,7 @@ export async function GET(request: Request) {
       deliveryZones: snapshot.settings.deliveryZones,
       links: {
         storefront: `${origin}/`,
+        menuPage: `${origin}/menu`,
         llmsMenu: `${origin}/llms.txt`,
         checkoutBase: `${origin}/checkout`,
         preFilledCheckoutFormat: `${origin}/checkout?add=<dishId>:<rtc|rte>:<qty>[:<excludedId1>|<excludedId2>],...`,

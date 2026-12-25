@@ -17,16 +17,26 @@ const FALLBACK_MENU: MenuItem[] = buildSeedCatalogWithCosting().menuItems.map((i
   updatedAt: new Date().toISOString(),
 }));
 
-export function useStorefrontData(): {
+export interface UseStorefrontDataOptions {
+  initialSettings?: StoreSettings;
+  initialMenuItems?: MenuItem[];
+}
+
+export function useStorefrontData(options?: UseStorefrontDataOptions): {
   settings: StoreSettings;
   menuItems: MenuItem[];
   loading: boolean;
   isDemoMode: boolean;
 } {
   const configured = isFirebaseConfigured();
-  const [settings, setSettings] = useState<StoreSettings>(FALLBACK_SETTINGS);
-  const [menuItems, setMenuItems] = useState<MenuItem[]>(FALLBACK_MENU);
-  const [loading, setLoading] = useState<boolean>(configured);
+  const hasInitialMenu = Boolean(options?.initialMenuItems && options.initialMenuItems.length > 0);
+  const [settings, setSettings] = useState<StoreSettings>(
+    options?.initialSettings ?? FALLBACK_SETTINGS
+  );
+  const [menuItems, setMenuItems] = useState<MenuItem[]>(
+    hasInitialMenu ? options!.initialMenuItems! : FALLBACK_MENU
+  );
+  const [loading, setLoading] = useState<boolean>(configured && !hasInitialMenu);
   const [isDemoMode, setIsDemoMode] = useState<boolean>(!configured);
 
   useEffect(() => {

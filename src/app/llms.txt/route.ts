@@ -17,6 +17,7 @@ export async function GET(request: Request) {
     ``,
     `## Ordering & Delivery Rules`,
     `- **Storefront:** ${origin}/`,
+    `- **Public Order Menu Page:** ${origin}/menu`,
     `- **JSON Menu API:** ${origin}/api/menu`,
     `- **Nightly Preorder Cutoff:** ${settings.cutoffTimePht} PHT (for next-morning delivery)`,
     `- **Delivery Wave 1 (${settings.deliveryZones.east.label}):** ${settings.deliveryZones.east.window} — ${settings.deliveryZones.east.subdivisions.join(", ")}`,
