@@ -49,6 +49,7 @@ const runtimeCaching: RuntimeCaching[] = [
       sameOrigin &&
       (url.pathname.startsWith("/api/") ||
         url.pathname === "/llms.txt" ||
+        url.pathname === "/llms-full.txt" ||
         url.pathname.startsWith("/assistant") ||
         url.pathname.startsWith("/admin") ||
         url.pathname.startsWith("/delivery") ||

@@ -1,7 +1,15 @@
 import type { MetadataRoute } from "next";
 import { resolveAppOrigin } from "@/lib/public-menu";
 
-const PUBLIC_ALLOW = ["/", "/menu", "/llms.txt", "/api/menu", "/checkout", "/assistant"];
+const PUBLIC_ALLOW = [
+  "/",
+  "/menu",
+  "/llms.txt",
+  "/llms-full.txt",
+  "/api/menu",
+  "/checkout",
+  "/assistant",
+];
 const PRIVATE_DISALLOW = [
   "/admin",
   "/delivery",

@@ -68,11 +68,36 @@ export async function GET(request: Request) {
 
   return new Response(lines.join("\n"), {
     status: 200,
+    headers: PUBLIC_LLMS_HEADERS,
+  });
+}
+
+const PUBLIC_LLMS_HEADERS = {
+  "Content-Type": "text/plain; charset=utf-8",
+  "Content-Disposition": "inline",
+  "Cache-Control": "public, max-age=60, s-maxage=60, stale-while-revalidate=120",
+  "X-Content-Type-Options": "nosniff",
+  "X-Robots-Tag": "all",
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Accept",
+};
+
+export async function HEAD() {
+  return new Response(null, {
+    status: 200,
+    headers: PUBLIC_LLMS_HEADERS,
+  });
+}
+
+export async function OPTIONS() {
+  return new Response(null, {
+    status: 204,
     headers: {
-      "Content-Type": "text/plain; charset=utf-8",
-      "Cache-Control": "public, max-age=60, stale-while-revalidate=120",
-      "X-Content-Type-Options": "nosniff",
       "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Accept",
+      "X-Robots-Tag": "all",
     },
   });
 }

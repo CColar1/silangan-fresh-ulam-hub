@@ -30,10 +30,25 @@ export async function GET(request: Request) {
     {
       status: 200,
       headers: {
-        "Cache-Control": "public, max-age=60, stale-while-revalidate=120",
+        "Cache-Control": "public, max-age=60, s-maxage=60, stale-while-revalidate=120",
         "X-Content-Type-Options": "nosniff",
+        "X-Robots-Tag": "all",
         "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Accept",
       },
     }
   );
+}
+
+export async function OPTIONS() {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Accept",
+      "X-Robots-Tag": "all",
+    },
+  });
 }

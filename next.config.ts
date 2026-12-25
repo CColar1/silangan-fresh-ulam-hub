@@ -63,6 +63,18 @@ const nextConfig: NextConfig = {
         headers: [
           ...SECURITY_HEADERS,
           { key: "Access-Control-Allow-Origin", value: "*" },
+          { key: "Access-Control-Allow-Methods", value: "GET, HEAD, OPTIONS" },
+          { key: "X-Robots-Tag", value: "all" },
+          { key: "Cache-Control", value: "public, max-age=60, stale-while-revalidate=120" },
+        ],
+      },
+      {
+        source: "/llms-full.txt",
+        headers: [
+          ...SECURITY_HEADERS,
+          { key: "Access-Control-Allow-Origin", value: "*" },
+          { key: "Access-Control-Allow-Methods", value: "GET, HEAD, OPTIONS" },
+          { key: "X-Robots-Tag", value: "all" },
           { key: "Cache-Control", value: "public, max-age=60, stale-while-revalidate=120" },
         ],
       },
