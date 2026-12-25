@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+functions/node_modules/
+functions/lib/
+
+# Next.js
+.next/
+out/
+
+# Serwist generated service worker artifacts
+public/sw.js
+public/sw.js.map
+public/swe-worker-*.js
+public/swe-worker-*.js.map
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+service-account*.json
+
+# Firebase emulator debug logs
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+pubsub-debug.log
+.firebase/
+
+# Misc
+.DS_Store
+*.tsbuildinfo
+next-env.d.ts

@@ -1,0 +1,145 @@
+"use client";
+
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut as firebaseSignOut,
+  type User,
+} from "firebase/auth";
+import { doc, onSnapshot } from "firebase/firestore";
+import { getFirebaseServices, isFirebaseConfigured } from "@/lib/firebase/client";
+import { COLLECTIONS } from "@/lib/firebase/collections";
+import type { UserProfile, UserRole } from "@/types";
+
+interface AuthContextValue {
+  user: User | null;
+  profile: UserProfile | null;
+  role: UserRole;
+  active: boolean;
+  loading: boolean;
+  configured: boolean;
+  signInWithGoogle: () => Promise<void>;
+  signOut: () => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextValue>({
+  user: null,
+  profile: null,
+  role: "customer",
+  active: true,
+  loading: true,
+  configured: false,
+  signInWithGoogle: async () => {},
+  signOut: async () => {},
+});
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const configured = isFirebaseConfigured();
+  const [user, setUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [claimRole, setClaimRole] = useState<UserRole | null>(null);
+  const [loading, setLoading] = useState<boolean>(configured);
+
+  useEffect(() => {
+    if (!configured) {
+      setLoading(false);
+      return;
+    }
+
+    const { auth, db } = getFirebaseServices();
+    let unsubscribeProfile: (() => void) | null = null;
+
+    const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (unsubscribeProfile) {
+        unsubscribeProfile();
+        unsubscribeProfile = null;
+      }
+
+      setUser(firebaseUser);
+
+      if (!firebaseUser) {
+        setProfile(null);
+        setClaimRole(null);
+        setLoading(false);
+        return;
+      }
+
+      try {
+        const tokenResult = await firebaseUser.getIdTokenResult();
+        const roleFromClaim = tokenResult.claims.role;
+        if (roleFromClaim === "admin" || roleFromClaim === "rider" || roleFromClaim === "customer") {
+          setClaimRole(roleFromClaim);
+        } else {
+          setClaimRole(null);
+        }
+      } catch {
+        setClaimRole(null);
+      }
+
+      const userRef = doc(db, COLLECTIONS.USERS, firebaseUser.uid);
+      unsubscribeProfile = onSnapshot(
+        userRef,
+        (snap) => {
+          if (snap.exists()) {
+            setProfile(snap.data() as UserProfile);
+          } else {
+            setProfile(null);
+          }
+          setLoading(false);
+        },
+        () => {
+          setProfile(null);
+          setLoading(false);
+        }
+      );
+    });
+
+    return () => {
+      unsubscribeAuth();
+      if (unsubscribeProfile) unsubscribeProfile();
+    };
+  }, [configured]);
+
+  const effectiveRole: UserRole =
+    profile?.active === false
+      ? "customer"
+      : profile?.role ?? claimRole ?? "customer";
+
+  const active = profile ? profile.active : true;
+
+  async function signInWithGoogle() {
+    if (!configured) return;
+    const { auth } = getFirebaseServices();
+    const provider = new GoogleAuthProvider();
+    await signInWithPopup(auth, provider);
+  }
+
+  async function signOut() {
+    if (!configured) return;
+    const { auth } = getFirebaseServices();
+    await firebaseSignOut(auth);
+  }
+
+  return (
+    <AuthContext.Provider
+      value={{
+        user,
+        profile,
+        role: effectiveRole,
+        active,
+        loading,
+        configured,
+        signInWithGoogle,
+        signOut,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth(): AuthContextValue {
+  return useContext(AuthContext);
+}

@@ -1,0 +1,36 @@
+{
+  "name": "silangan-fresh-ulam-hub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Single-business mobile-first PWA for Silangan Fresh • Ulam Hub (Barangay Silangan, San Mateo, Rizal)",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "seed": "tsx scripts/seed.ts",
+    "seed:dry": "tsx scripts/seed.ts --dry-run"
+  },
+  "dependencies": {
+    "@serwist/next": "^9.6.0",
+    "firebase": "^13.5.1",
+    "lucide-react": "^1.96.0",
+    "next": "^15.5.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "serwist": "^9.6.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "eslint": "^9.25.0",
+    "eslint-config-next": "^15.5.0",
+    "firebase-admin": "^14.7.0",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3"
+  }
+}

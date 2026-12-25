@@ -1,0 +1,90 @@
+rules_version = '2';
+
+// ============================================================================
+// Silangan Fresh • Ulam Hub — Firebase Storage Security Rules
+// ============================================================================
+// Path Access Matrix:
+// - store/qrph/{fileName}           -> read: public; write: admin only (image <= 5MB)
+// - menu_photos/{dishId}/{fileName} -> read: public; write: admin only (image <= 5MB)
+// - receipts/{orderId}/{fileName}   -> read/write: owning customer | admin (RIDERS DENIED)
+// - pod/{deliveryDate}/{fileName}   -> read/write: active rider | admin (compressed image <= 5MB)
+// - everything else                 -> denied
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isBootstrappedOwner() {
+      return isAuthenticated()
+        && request.auth.token.email == 'colarchrslie@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function hasActiveUserRole(expectedRole) {
+      return isAuthenticated()
+        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.active == true
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == expectedRole;
+    }
+
+    function isAdmin() {
+      return isBootstrappedOwner() || hasActiveUserRole('admin');
+    }
+
+    function isRiderOrAdmin() {
+      return hasActiveUserRole('rider') || isAdmin();
+    }
+
+    function isOrderOwner(orderId) {
+      return isAuthenticated()
+        && firestore.exists(/databases/(default)/documents/orders/$(orderId))
+        && firestore.get(/databases/(default)/documents/orders/$(orderId)).data.customerUid == request.auth.uid;
+    }
+
+    function isValidImage(maxMb) {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= maxMb * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // Storefront QR Ph payment image
+    match /store/qrph/{fileName} {
+      allow read: if true;
+      allow write: if isAdmin() && isValidImage(5);
+      allow delete: if isAdmin();
+    }
+
+    // Storefront dish photography (RTC & RTE vacuum-sealed pouch photos)
+    match /menu_photos/{dishId}/{fileName} {
+      allow read: if true;
+      allow write: if isAdmin() && isValidImage(5);
+      allow delete: if isAdmin();
+    }
+
+    // Customer QR Ph payment receipts — RIDERS STRICTLY DENIED
+    match /receipts/{orderId}/{fileName} {
+      allow read: if isAdmin() || isOrderOwner(orderId);
+      allow write: if (isAdmin() || isOrderOwner(orderId)) && isValidImage(8);
+      allow delete: if isAdmin();
+    }
+
+    // Rider Proof of Delivery (POD) photos — compressed client-side
+    match /pod/{deliveryDate}/{fileName} {
+      allow read: if isRiderOrAdmin();
+      allow write: if isRiderOrAdmin()
+        && deliveryDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && isValidImage(5);
+      allow delete: if isAdmin();
+    }
+
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

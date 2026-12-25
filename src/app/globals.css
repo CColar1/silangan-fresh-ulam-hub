@@ -1,0 +1,45 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-canvas: #FAF8F5;
+  --color-surface: #FFFFFF;
+  --color-ink: #1F2421;
+  --color-ink-muted: #525B56;
+  --color-emerald-brand: #0F8A5F;
+  --color-emerald-soft: #E8F6F0;
+  --color-terracotta-brand: #C24914;
+  --color-terracotta-soft: #FCEEE8;
+  --color-border-warm: #E7E2D9;
+
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+:root {
+  color-scheme: light;
+  background-color: #FAF8F5;
+  color: #1F2421;
+}
+
+body {
+  background-color: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Tabular numbers for PHP amounts, gram weights, stop counts, and timers */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Outdoor Sunlight Mode for /delivery Rider Portal */
+.sunlight-mode {
+  background-color: #FFFFFF;
+  color: #0D110F;
+}
+
+.sunlight-mode button,
+.sunlight-mode a[role="button"] {
+  min-height: 48px;
+}

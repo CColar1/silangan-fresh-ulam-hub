@@ -1,0 +1,58 @@
+import type { Metadata, Viewport } from "next";
+import type { ReactNode } from "react";
+import { AuthProvider } from "@/components/auth/AuthProvider";
+import { InAppBrowserBanner } from "@/components/pwa/InAppBrowserBanner";
+import "./globals.css";
+
+const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim() || "http://localhost:3000";
+
+export const metadata: Metadata = {
+  metadataBase: new URL(appUrl),
+  title: {
+    default: "Silangan Fresh • Ulam Hub",
+    template: "%s | Silangan Fresh • Ulam Hub",
+  },
+  description:
+    "Fresh 3:00 AM palengke Ready-to-Cook & Ready-to-Eat vacuum-sealed ulam delivery for Barangay Silangan, San Mateo, Rizal.",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "Silangan Fresh",
+  },
+  icons: {
+    icon: [
+      { url: "/icons/icon-192x192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icons/icon-512x512.png", sizes: "512x512", type: "image/png" },
+    ],
+    apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+  },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#0F8A5F",
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 5,
+};
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return (
+    <html lang="en">
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link
+          href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+          rel="stylesheet"
+        />
+      </head>
+      <body className="min-h-screen bg-[#FAF8F5] text-[#1F2421] antialiased">
+        <AuthProvider>
+          <InAppBrowserBanner />
+          {children}
+        </AuthProvider>
+      </body>
+    </html>
+  );
+}
