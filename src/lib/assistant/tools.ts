@@ -1,5 +1,4 @@
 import type OpenAI from "openai";
-import { getFirebaseAdmin } from "@/lib/firebase/admin";
 import { COLLECTIONS, DOC_IDS } from "@/lib/firebase/collections";
 import { computeRtcUnitPricing, formatPhp } from "@/lib/pricing";
 import { buildSeedCatalogWithCosting, SEED_STORE_SETTINGS } from "@/lib/seed-data";
@@ -70,6 +69,7 @@ async function loadCatalogSnapshot(): Promise<CatalogSnapshot> {
   }
 
   try {
+    const { getFirebaseAdmin } = await import("@/lib/firebase/admin");
     const { db } = getFirebaseAdmin();
     const timeoutPromise = new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error("Firestore catalog lookup timeout")), 3000)

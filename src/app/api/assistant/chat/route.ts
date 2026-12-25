@@ -18,6 +18,7 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const DEFAULT_FREE_MODEL = "google/gemini-4-hydrogen-free";
 const ALLOWED_MODEL_PATTERN = /^[a-z0-9-]+\/[a-z0-9._-]+$/i;
