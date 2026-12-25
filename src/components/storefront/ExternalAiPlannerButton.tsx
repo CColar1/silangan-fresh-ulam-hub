@@ -38,19 +38,7 @@ export function ExternalAiPlannerButton({
 
   const llmsUrl = `${origin}/llms.txt`;
   const apiMenuUrl = `${origin}/api/menu`;
-  const chatGptHref = `https://chatgpt.com/?q=${encodeURIComponent(prompt)}`;
   const claudeHref = `https://claude.ai/new?q=${encodeURIComponent(prompt)}`;
-
-  async function handleCopyAndOpenGemini() {
-    try {
-      await navigator.clipboard.writeText(prompt);
-      setCopiedPrompt(true);
-      window.setTimeout(() => setCopiedPrompt(false), 3500);
-    } catch {
-      // Clipboard may be restricted in some in-app WebViews; still open Gemini
-    }
-    window.open("https://gemini.google.com/app", "_blank", "noopener,noreferrer");
-  }
 
   async function handleCopyOnly(text: string, kind: "prompt" | "menu") {
     try {
@@ -76,8 +64,8 @@ export function ExternalAiPlannerButton({
           className="inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-2.5 text-[11px] font-bold text-[#1F2421] transition hover:border-[#0F8A5F] hover:text-[#0F8A5F]"
         >
           <Sparkles className="h-3.5 w-3.5 text-[#0F8A5F]" />
-          <span className="hidden sm:inline">My Gemini</span>
-          <span className="sm:hidden">Gemini</span>
+          <span className="hidden sm:inline">Claude AI</span>
+          <span className="sm:hidden">Claude</span>
         </button>
       ) : (
         <button
@@ -88,7 +76,7 @@ export function ExternalAiPlannerButton({
           <span className="flex min-w-0 items-center gap-2">
             <Sparkles className="h-4 w-4 shrink-0 text-[#0F8A5F]" />
             <span className="truncate">
-              Prefer your own AI? <strong className="text-[#1F2421]">Open menu in Gemini / ChatGPT</strong>
+              Prefer your own AI? <strong className="text-[#1F2421]">Open menu in Claude AI</strong>
             </span>
           </span>
           <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#0F8A5F]" />
@@ -110,14 +98,14 @@ export function ExternalAiPlannerButton({
             <div className="flex items-start justify-between gap-2">
               <div>
                 <p className="text-[11px] font-bold uppercase tracking-wide text-[#0F8A5F]">
-                  Use Your Own AI Assistant
+                  Use Your Own Claude AI
                 </p>
                 <h2 id="external-ai-title" className="text-base font-extrabold text-[#1F2421]">
-                  Plan with Gemini, ChatGPT, or Claude
+                  Plan Your Ulam in Claude AI
                 </h2>
                 <p className="mt-0.5 text-xs text-[#525B56]">
-                  Your AI reads today&apos;s live menu &amp; pantry savings and gives you a 1-tap
-                  pre-filled checkout link.
+                  Pre-loads today&apos;s live menu &amp; pantry savings into Claude and returns a
+                  1-tap pre-filled checkout link.
                 </p>
               </div>
               <button
@@ -130,59 +118,42 @@ export function ExternalAiPlannerButton({
               </button>
             </div>
 
-            {/* Primary: Google Gemini (copy prompt + open) */}
+            {/* Primary: 1-Tap Pre-Filled Launch into Claude AI */}
             <div className="space-y-2 rounded-xl border border-[#0F8A5F]/25 bg-white p-3">
-              <button
-                type="button"
-                onClick={() => void handleCopyAndOpenGemini()}
-                className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#0F8A5F] px-4 py-2.5 text-xs font-extrabold text-white transition hover:bg-[#0B704D]"
-              >
-                {copiedPrompt ? (
-                  <>
-                    <Check className="h-4 w-4" />
-                    Prompt Copied! Paste &amp; Send in Gemini
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="h-4 w-4" />
-                    Copy Menu Prompt &amp; Open Gemini
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </>
-                )}
-              </button>
-              <p className="text-center text-[11px] text-[#525B56]">
-                Gemini mobile doesn&apos;t auto-fill prompts from URLs—we copy it for you so you
-                just tap <strong>Paste → Send</strong>.
-              </p>
-            </div>
-
-            {/* 1-Tap Auto-Prefill AI Apps */}
-            <div className="grid grid-cols-2 gap-2">
-              <a
-                href={chatGptHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-[#E7E2D9] bg-white px-3 py-2 text-xs font-bold text-[#1F2421] transition hover:border-[#0F8A5F]"
-              >
-                Open in ChatGPT
-                <ExternalLink className="h-3.5 w-3.5 text-[#525B56]" />
-              </a>
               <a
                 href={claudeHref}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-[#E7E2D9] bg-white px-3 py-2 text-xs font-bold text-[#1F2421] transition hover:border-[#0F8A5F]"
+                className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#0F8A5F] px-4 py-2.5 text-xs font-extrabold text-white transition hover:bg-[#0B704D]"
               >
-                Open in Claude
-                <ExternalLink className="h-3.5 w-3.5 text-[#525B56]" />
+                <Sparkles className="h-4 w-4" />
+                Open Live Menu in Claude AI
+                <ExternalLink className="h-3.5 w-3.5" />
               </a>
+              <button
+                type="button"
+                onClick={() => void handleCopyOnly(prompt, "prompt")}
+                className="flex min-h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3 py-2 text-xs font-bold text-[#1F2421] transition hover:border-[#0F8A5F]"
+              >
+                {copiedPrompt ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-[#0F8A5F]" />
+                    Menu Prompt Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5 text-[#525B56]" />
+                    Copy Menu Prompt Only
+                  </>
+                )}
+              </button>
             </div>
 
             {/* Public Menu Feed Links */}
             <div className="space-y-1.5 rounded-xl border border-[#E7E2D9] bg-white p-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-bold text-[#1F2421]">
-                  Public AI Menu Link (for QR / Gemini Gems)
+                  Public AI Menu Link (for QR / Claude Projects)
                 </span>
                 <button
                   type="button"
@@ -222,13 +193,6 @@ export function ExternalAiPlannerButton({
                 >
                   View /api/menu JSON
                 </a>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyOnly(prompt, "prompt")}
-                  className="font-semibold text-[#C24914] underline"
-                >
-                  Copy Prompt Only
-                </button>
               </div>
             </div>
           </div>
