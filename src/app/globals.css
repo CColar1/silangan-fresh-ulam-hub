@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@openuidev/react-ui/layered/styles/index.css";
 
 @theme inline {
   --color-canvas: #FAF8F5;
@@ -12,6 +13,23 @@
   --color-border-warm: #E7E2D9;
 
   --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+/* Scoped OpenUI AgentInterface overrides for Silangan Fresh • Ulam Hub */
+.silangan-openui-shell {
+  --openui-background: #FAF8F5;
+  --openui-foreground: #FFFFFF;
+  --openui-popover-background: #FFFFFF;
+  --openui-interactive-accent-default: #0F8A5F;
+  --openui-interactive-accent-hover: #0B704D;
+  --openui-interactive-accent-pressed: #095C3F;
+  --openui-text-brand: #0F8A5F;
+  --openui-border-default: #E7E2D9;
+  --openui-border-interactive: #D8D0C3;
+  --openui-font-body: "Plus Jakarta Sans", system-ui, sans-serif;
+  --openui-font-heading: "Plus Jakarta Sans", system-ui, sans-serif;
+  --openui-font-label: "Plus Jakarta Sans", system-ui, sans-serif;
+  --openui-font-numbers: "Plus Jakarta Sans", system-ui, sans-serif;
 }
 
 :root {

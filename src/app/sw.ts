@@ -48,6 +48,7 @@ const runtimeCaching: RuntimeCaching[] = [
     matcher: ({ url, sameOrigin }) =>
       sameOrigin &&
       (url.pathname.startsWith("/api/") ||
+        url.pathname.startsWith("/assistant") ||
         url.pathname.startsWith("/admin") ||
         url.pathname.startsWith("/delivery") ||
         url.pathname.startsWith("/checkout")),

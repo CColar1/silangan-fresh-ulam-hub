@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Bike, ShoppingBag, Store } from "lucide-react";
+import { Bike, ShoppingBag, Sparkles, Store } from "lucide-react";
 import { useCart } from "@/components/cart/CartProvider";
 import { InstallPromptCard } from "@/components/pwa/InstallPromptCard";
 import { useStorefrontData } from "@/hooks/useStorefrontData";
@@ -69,6 +69,29 @@ export function StorefrontClient() {
         </header>
 
         <InstallPromptCard />
+
+        {/* 1-Tap Customer Ulam & Meal Planner AI Entry Card */}
+        <Link
+          href="/assistant"
+          className="group flex items-center justify-between gap-3 rounded-2xl border border-[#0F8A5F]/25 bg-gradient-to-r from-[#E8F6F0] via-white to-[#FCEEE8]/70 px-4 py-3 shadow-xs transition hover:border-[#0F8A5F]"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0F8A5F] text-white shadow-xs">
+              <Sparkles className="h-5 w-5" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-sm font-extrabold text-[#1F2421] group-hover:text-[#0F8A5F]">
+                Ask Silangan Ulam Planner
+              </p>
+              <p className="truncate text-xs font-medium text-[#525B56]">
+                Budget meal plans, pantry-exclusion savings &amp; RTC/RTE picks
+              </p>
+            </div>
+          </div>
+          <span className="shrink-0 rounded-xl bg-[#0F8A5F] px-3 py-1.5 text-xs font-bold text-white transition group-hover:bg-[#0B704D]">
+            Plan Ulam
+          </span>
+        </Link>
 
         {/* Sticky Filter Tabs */}
         <nav
