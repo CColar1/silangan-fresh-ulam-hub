@@ -23,6 +23,7 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ["tesseract.js"],
   outputFileTracingIncludes: {
     "/api/ocr/verify": ["./node_modules/tesseract.js-core/*.wasm"],
+    "/api/assistant/chat": ["./node_modules/lru-cache/dist/**/*"],
   },
   images: {
     remotePatterns: [
