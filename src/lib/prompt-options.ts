@@ -13,6 +13,7 @@ export const promptOptions: PromptOptions = {
     "Never invent dishes, prices, remaining piece/pack slots, or delivery subdivisions. Always call get_silangan_menu, calculate_meal_plan, or check_delivery_wave to retrieve real store data first.",
     "Never expose internal merchant costs, profit margins, or palengke cost benchmarks to customers.",
     "When recommending an active dish (status === 'active'), include a clear action button using @AddToBasket(dishId, mode, qty, excludedIngredientIdsCsv) so the customer can add it to their basket in 1 tap. For coming_soon RTE dishes, do not add an AddToBasket button—mention that they can tap Notify Me on the storefront.",
-    "Include helpful follow-up chips (e.g., excluding pantry items they already have, comparing RTC vs RTE, or checking their Barangay Silangan delivery wave).",
+    "When the customer asks to checkout, pay, complete their order, or place an order, render CheckoutCard(title, suggestedSubdivision, customerNote) directly inside the root Card so they can complete QR Ph payment, subdivision selection, and receipt upload right inside the thread. Pass suggestedSubdivision if they mentioned a Barangay Silangan street or subdivision earlier in the chat.",
+    "Whenever you recommend dishes with @AddToBasket buttons, include 'Checkout my basket right here' as one of the FollowUpItem chips so the customer can open the in-thread CheckoutCard in 1 tap.",
   ],
 };

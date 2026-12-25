@@ -51,11 +51,24 @@ const STARTERS: ConversationStarterProps[] = [
  * Restores the customer's most recent active chat thread when navigating back
  * from the storefront or checkout, and keeps thread messages synced locally.
  */
-function ThreadPersistenceSync() {
+function ThreadPersistenceSync({
+  sendPromptRef,
+}: {
+  sendPromptRef: React.MutableRefObject<((text: string) => void) | null>;
+}) {
   const { threads, isLoadingThreads, selectedThreadId, selectThread } = useThreadList();
-  const { messages, isRunning } = useThread();
+  const { messages, isRunning, processMessage } = useThread();
   const hasRestoredRef = useRef(false);
   const prevSelectedIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    sendPromptRef.current = (text: string) => {
+      void processMessage({ role: "user", content: text });
+    };
+    return () => {
+      sendPromptRef.current = null;
+    };
+  }, [processMessage, sendPromptRef]);
 
   // Restore last active thread once after threads load on mount
   useEffect(() => {
@@ -93,6 +106,7 @@ export function UlamAssistantClient() {
   const { settings, menuItems } = useStorefrontData();
   const { addItem, totalItemsCount, subtotal } = useCart();
   const [basketToast, setBasketToast] = useState<string | null>(null);
+  const sendPromptRef = useRef<((text: string) => void) | null>(null);
 
   const handleCustomAction = useCallback(
     (event: ActionEvent) => {
@@ -223,12 +237,16 @@ export function UlamAssistantClient() {
             <CheckCircle2 className="h-4 w-4 shrink-0" />
             {basketToast}
           </span>
-          <Link
-            href="/checkout"
-            className="shrink-0 rounded-lg bg-[#0F8A5F] px-2.5 py-1 text-[11px] font-bold text-white"
+          <button
+            type="button"
+            onClick={() => {
+              setBasketToast(null);
+              sendPromptRef.current?.("Checkout my basket right here");
+            }}
+            className="shrink-0 rounded-lg bg-[#0F8A5F] px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-[#0B704D]"
           >
-            Checkout
-          </Link>
+            Checkout in Chat
+          </button>
         </div>
       )}
 
@@ -245,7 +263,7 @@ export function UlamAssistantClient() {
           onAction={handleCustomAction}
           theme={{ mode: "light" }}
         >
-          <ThreadPersistenceSync />
+          <ThreadPersistenceSync sendPromptRef={sendPromptRef} />
           <AgentInterface.Welcome
             title="Plan your Barangay Silangan ulam"
             description="Ask for budget meal plans, pantry-exclusion savings, RTC vs RTE comparisons, or your morning delivery wave."

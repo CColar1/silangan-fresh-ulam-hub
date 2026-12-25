@@ -2,7 +2,7 @@
   "root": "Card",
   "components": {
     "Card": {
-      "signature": "Card(children: (TextContent | MarkDownRenderer | CardHeader | Callout | TextCallout | CodeBlock | Image | ImageBlock | ImageGallery | Separator | HorizontalBarChart | RadarChart | PieChart | RadialChart | SingleStackedBarChart | ScatterChart | AreaChart | BarChart | LineChart | Table | TagBlock | Form | Buttons | IconButton | Steps | InlineHeader | EntityList | EditableTable | SnippetCardBlock | OverviewCardBlock | ContextCardBlock | CompositeCardBlock | VisualCardBlock | ListBlock | FollowUpBlock | SectionBlock | Tabs | Carousel)[], sources?: {url?: string, title: string, sourceName: string}[])",
+      "signature": "Card(children: (TextContent | MarkDownRenderer | CardHeader | Callout | TextCallout | CodeBlock | Image | ImageBlock | ImageGallery | Separator | HorizontalBarChart | RadarChart | PieChart | RadialChart | SingleStackedBarChart | ScatterChart | AreaChart | BarChart | LineChart | Table | TagBlock | Form | Buttons | IconButton | Steps | InlineHeader | EntityList | EditableTable | SnippetCardBlock | OverviewCardBlock | ContextCardBlock | CompositeCardBlock | VisualCardBlock | ListBlock | FollowUpBlock | SectionBlock | Tabs | Carousel | CheckoutCard)[], sources?: {url?: string, title: string, sourceName: string}[])",
       "description": "Vertical container for all content in a chat response. Children stack top to bottom automatically. Optional sources ([{ title, sourceName, url }]) render as a Sources strip at the bottom and back inline [n] citations in TextContent."
     },
     "CardHeader": {
@@ -336,6 +336,10 @@
     "VisualCardBlock": {
       "signature": "VisualCardBlock(items: VisualCardItem[], layout?: \"grid\" | \"carousel\" = \"grid\", responsive?: boolean = true, action?: ActionExpression, gap?: number | string)",
       "description": "A grid or carousel of photo-first cards: a full-bleed background image with a tag on top and a bold text panel at the bottom; an optional action makes every card clickable."
+    },
+    "CheckoutCard": {
+      "signature": "CheckoutCard(title?: string, suggestedSubdivision?: string, customerNote?: string)",
+      "description": "Interactive in-thread Silangan Fresh checkout widget displaying the customer's live basket, Barangay Silangan East/West subdivision wave selector, address form, QR Ph code with Copy Exact Amount & Save QR, receipt screenshot uploader, and Place Order button. Render this directly inside Card whenever the customer asks to checkout, pay, complete their order, or place an order."
     }
   },
   "componentGroups": [
@@ -796,6 +800,9 @@
       },
       "VisualCardBlock": {
         "$ref": "#/$defs/VisualCardBlock"
+      },
+      "CheckoutCard": {
+        "$ref": "#/$defs/CheckoutCard"
       }
     },
     "required": [
@@ -882,7 +889,8 @@
       "CompositeCardItem",
       "CompositeCardBlock",
       "VisualCardItem",
-      "VisualCardBlock"
+      "VisualCardBlock",
+      "CheckoutCard"
     ],
     "additionalProperties": false,
     "$defs": {
@@ -1006,6 +1014,9 @@
                 },
                 {
                   "$ref": "#/$defs/Carousel"
+                },
+                {
+                  "$ref": "#/$defs/CheckoutCard"
                 }
               ]
             }
@@ -4289,6 +4300,22 @@
         ],
         "additionalProperties": false,
         "description": "Horizontal scrollable carousel"
+      },
+      "CheckoutCard": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "suggestedSubdivision": {
+            "type": "string"
+          },
+          "customerNote": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Interactive in-thread Silangan Fresh checkout widget displaying the customer's live basket, Barangay Silangan East/West subdivision wave selector, address form, QR Ph code with Copy Exact Amount & Save QR, receipt screenshot uploader, and Place Order button. Render this directly inside Card whenever the customer asks to checkout, pay, complete their order, or place an order."
       },
       "Slice": {
         "type": "object",
