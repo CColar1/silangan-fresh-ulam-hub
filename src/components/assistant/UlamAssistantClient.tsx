@@ -11,6 +11,7 @@ import {
   type ConversationStarterProps,
 } from "@openuidev/react-ui";
 import { useCart } from "@/components/cart/CartProvider";
+import { ExternalAiPlannerButton } from "@/components/storefront/ExternalAiPlannerButton";
 import { useStorefrontData } from "@/hooks/useStorefrontData";
 import {
   createPersistentAssistantLLM,
@@ -218,13 +219,16 @@ export function UlamAssistantClient() {
           </div>
         </div>
 
-        <Link
-          href="/checkout"
-          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-[#FCEEE8] px-3 text-xs font-bold text-[#C24914] transition hover:bg-[#C24914] hover:text-white tabular-nums"
-        >
-          <ShoppingBag className="h-3.5 w-3.5" />
-          <span>{totalItemsCount > 0 ? `${totalItemsCount} • ${formatPhp(subtotal)}` : "Basket"}</span>
-        </Link>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <ExternalAiPlannerButton businessName={settings.businessName} variant="header" />
+          <Link
+            href="/checkout"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-[#FCEEE8] px-3 text-xs font-bold text-[#C24914] transition hover:bg-[#C24914] hover:text-white tabular-nums"
+          >
+            <ShoppingBag className="h-3.5 w-3.5" />
+            <span>{totalItemsCount > 0 ? `${totalItemsCount} • ${formatPhp(subtotal)}` : "Basket"}</span>
+          </Link>
+        </div>
       </header>
 
       {/* Live Basket Action Toast */}

@@ -10,6 +10,7 @@ import { formatPhp } from "@/lib/pricing";
 import type { DishMode } from "@/types";
 import { CutoffCountdownBanner } from "./CutoffCountdownBanner";
 import { DualModeDishCard } from "./DualModeDishCard";
+import { ExternalAiPlannerButton } from "./ExternalAiPlannerButton";
 
 type CatalogFilter = "all" | DishMode;
 
@@ -92,6 +93,8 @@ export function StorefrontClient() {
             Plan Ulam
           </span>
         </Link>
+
+        <ExternalAiPlannerButton businessName={settings.businessName} variant="storefront" />
 
         {/* Sticky Filter Tabs */}
         <nav

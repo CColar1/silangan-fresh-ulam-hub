@@ -54,6 +54,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
           rel="stylesheet"
         />
+        <link rel="alternate" type="text/plain" href="/llms.txt" title="AI-Readable Menu" />
       </head>
       <body className="min-h-screen bg-[#FAF8F5] text-[#1F2421] antialiased">
         <AuthProvider initialFirebaseConfig={firebaseWebConfig}>

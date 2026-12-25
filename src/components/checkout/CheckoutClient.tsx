@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -14,6 +14,7 @@ import {
   Plus,
   QrCode,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -27,9 +28,10 @@ import {
 } from "@/components/checkout/ShareLocationField";
 import { CutoffCountdownBanner } from "@/components/storefront/CutoffCountdownBanner";
 import { useStorefrontData } from "@/hooks/useStorefrontData";
+import { parseCheckoutAddParam } from "@/lib/checkout-deeplink";
 import { getFirebaseServices } from "@/lib/firebase/client";
 import { COLLECTIONS, STORAGE_PATHS } from "@/lib/firebase/collections";
-import { formatPhp } from "@/lib/pricing";
+import { computeRtcUnitPricing, formatPhp } from "@/lib/pricing";
 import { getActiveCutoffSchedule } from "@/lib/time";
 import type { CustomerLocationPin, DeliveryZoneId } from "@/types";
 
@@ -43,7 +45,7 @@ interface CreatedOrderReceipt {
 }
 
 export function CheckoutClient() {
-  const { settings, isDemoMode } = useStorefrontData();
+  const { settings, menuItems, loading: catalogLoading, isDemoMode } = useStorefrontData();
   const { user, profile, configured, signInWithGoogle } = useAuth();
   const {
     items,
@@ -51,6 +53,7 @@ export function CheckoutClient() {
     totalPantrySavings,
     totalRtcPouches,
     totalRtePouches,
+    addItem,
     updateQty,
     removeItem,
     clearCart,
@@ -71,8 +74,91 @@ export function CheckoutClient() {
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [deepLinkNotice, setDeepLinkNotice] = useState<string | null>(null);
   const [createdOrder, setCreatedOrder] = useState<CreatedOrderReceipt | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const deepLinkAppliedRef = useRef(false);
+
+  // Pre-fill basket when opened via an AI-generated `/checkout?add=...` link
+  useEffect(() => {
+    if (deepLinkAppliedRef.current || !hydrated || catalogLoading || menuItems.length === 0) {
+      return;
+    }
+    if (typeof window === "undefined") return;
+
+    const params = new URLSearchParams(window.location.search);
+    const rawAdd = params.get("add");
+    if (!rawAdd) return;
+
+    deepLinkAppliedRef.current = true;
+    const requested = parseCheckoutAddParam(rawAdd);
+    let addedCount = 0;
+
+    for (const req of requested) {
+      const dish = menuItems.find((d) => d.id === req.dishId);
+      if (!dish) continue;
+
+      if (req.mode === "rtc") {
+        if (dish.modes.rtc.status !== "active" || dish.modes.rtc.remainingPieceSlots <= 0) {
+          continue;
+        }
+        const pricing = computeRtcUnitPricing(dish, req.excludedIngredientIds);
+        const validExcludedIds = dish.ingredients
+          .filter((ing) => ing.removable && req.excludedIngredientIds.includes(ing.ingredientId))
+          .map((ing) => ing.ingredientId);
+        addItem({
+          dishId: dish.id,
+          dishName: dish.name,
+          mode: "rtc",
+          qty: Math.min(req.qty, dish.modes.rtc.remainingPieceSlots),
+          baseUnitPrice: pricing.basePrice,
+          pantrySavingsPerUnit: pricing.pantrySavings,
+          unitPrice: pricing.unitPrice,
+          excludedIngredientIds: validExcludedIds,
+          excludedLabels: pricing.excludedLabels,
+          addOnIds: [],
+          addOnLabels: [],
+          addOnsTotalPerUnit: 0,
+          maxSlots: dish.modes.rtc.remainingPieceSlots,
+          photoUrl: dish.photoRtcUrl,
+        });
+        addedCount += 1;
+      } else {
+        if (dish.modes.rte.status !== "active" || dish.modes.rte.remainingPackSlots <= 0) {
+          continue;
+        }
+        addItem({
+          dishId: dish.id,
+          dishName: dish.name,
+          mode: "rte",
+          qty: Math.min(req.qty, dish.modes.rte.remainingPackSlots),
+          baseUnitPrice: dish.modes.rte.pricePerPack,
+          pantrySavingsPerUnit: 0,
+          unitPrice: dish.modes.rte.pricePerPack,
+          excludedIngredientIds: [],
+          excludedLabels: [],
+          addOnIds: [],
+          addOnLabels: [],
+          addOnsTotalPerUnit: 0,
+          maxSlots: dish.modes.rte.remainingPackSlots,
+          photoUrl: dish.photoRteUrl,
+        });
+        addedCount += 1;
+      }
+    }
+
+    if (addedCount > 0) {
+      setDeepLinkNotice(
+        `Loaded ${addedCount} ${addedCount === 1 ? "dish" : "dishes"} from your AI meal plan with live store pricing & pantry savings.`
+      );
+    }
+
+    // Strip `?add=` from the URL so refreshing does not duplicate items
+    params.delete("add");
+    const nextSearch = params.toString();
+    const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}`;
+    window.history.replaceState({}, "", nextUrl);
+  }, [hydrated, catalogLoading, menuItems, addItem]);
 
   // Automatic Barangay Silangan wave assignment (subdivision or shared GPS pin)
   const assignedZone = useMemo<{
@@ -397,6 +483,16 @@ export function CheckoutClient() {
         </section>
       ) : (
         <form onSubmit={(e) => void handleSubmitOrder(e)} className="space-y-4">
+          {deepLinkNotice && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-2xl border border-[#0F8A5F]/30 bg-[#E8F6F0] px-4 py-3 text-xs font-semibold text-[#0F8A5F]"
+            >
+              <Sparkles className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{deepLinkNotice}</span>
+            </div>
+          )}
+
           {/* Mixed Basket Summary */}
           <section className="space-y-3 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
             <div className="flex items-center justify-between">
