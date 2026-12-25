@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { Check, Copy, ExternalLink, Sparkles, X } from "lucide-react";
 import { useStorefrontData } from "@/hooks/useStorefrontData";
-import { buildExternalAiMenuPrompt } from "@/lib/checkout-deeplink";
+import { buildExternalAiMenuPrompt, type PlannerLanguage } from "@/lib/checkout-deeplink";
 
 interface ExternalAiPlannerButtonProps {
   businessName?: string;
@@ -16,6 +16,7 @@ export function ExternalAiPlannerButton({
 }: ExternalAiPlannerButtonProps) {
   const { settings, menuItems } = useStorefrontData();
   const [open, setOpen] = useState(false);
+  const [language, setLanguage] = useState<PlannerLanguage>("ask");
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [copiedMenuLink, setCopiedMenuLink] = useState(false);
 
@@ -31,9 +32,10 @@ export function ExternalAiPlannerButton({
       buildExternalAiMenuPrompt(
         origin,
         businessName ? { ...settings, businessName } : settings,
-        menuItems
+        menuItems,
+        language
       ),
-    [origin, settings, businessName, menuItems]
+    [origin, settings, businessName, menuItems, language]
   );
 
   const llmsUrl = `${origin}/llms.txt`;
@@ -116,6 +118,38 @@ export function ExternalAiPlannerButton({
               >
                 <X className="h-4 w-4" />
               </button>
+            </div>
+
+            {/* Preferred Language Picker */}
+            <div className="space-y-1.5 rounded-xl border border-[#E7E2D9] bg-white p-3">
+              <p className="text-[11px] font-bold text-[#1F2421]">
+                Preferred Language / Wika:
+              </p>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: "ask", label: "Ask in Chat" },
+                    { id: "tagalog", label: "Tagalog" },
+                    { id: "english", label: "English" },
+                  ] as const
+                ).map((opt) => {
+                  const active = language === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setLanguage(opt.id)}
+                      className={`min-h-9 rounded-lg px-2 py-1.5 text-xs font-bold transition ${
+                        active
+                          ? "bg-[#0F8A5F] text-white"
+                          : "border border-[#E7E2D9] bg-[#FAF8F5] text-[#525B56] hover:text-[#1F2421]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Primary: 1-Tap Pre-Filled Launch into Claude AI */}

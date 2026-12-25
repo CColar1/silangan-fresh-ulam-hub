@@ -56,15 +56,18 @@ export function parseCheckoutAddParam(raw: string | null | undefined): ParsedDee
   return parsed;
 }
 
+export type PlannerLanguage = "ask" | "tagalog" | "english";
+
 /**
  * Builds a self-contained, ready-to-paste prompt with today's live menu,
  * removable pantry deductions, Barangay Silangan waves, and exact pre-filled
- * checkout link syntax—so Gemini, ChatGPT, or Claude never need to fetch a URL.
+ * checkout link syntax—so Claude never needs to fetch a URL.
  */
 export function buildExternalAiMenuPrompt(
   appOrigin: string,
   settings: Pick<StoreSettings, "businessName" | "barangay" | "cutoffTimePht" | "deliveryZones">,
-  menuItems: Array<Pick<MenuItem, "id" | "name" | "baseUnit" | "ingredients" | "modes">>
+  menuItems: Array<Pick<MenuItem, "id" | "name" | "baseUnit" | "ingredients" | "modes">>,
+  language: PlannerLanguage = "ask"
 ): string {
   const cleanOrigin = appOrigin.replace(/\/+$/, "");
 
@@ -78,11 +81,19 @@ export function buildExternalAiMenuPrompt(
     return `- ${dish.name} [id:${dish.id}] (${dish.baseUnit}): ${rtcInfo} | ${rteInfo}${removables ? ` | removable: ${removables}` : ""}`;
   });
 
+  const languageRule =
+    language === "tagalog"
+      ? `Language: Respond warmly in natural Tagalog / Taglish.`
+      : language === "english"
+        ? `Language: Respond warmly in clear English.`
+        : `Language: Start by asking whether the customer prefers Tagalog/Taglish or English, then continue in their chosen language.`;
+
   return [
     `Act as my friendly meal planner for ${settings.businessName} (${settings.barangay}).`,
+    languageRule,
     `Rules: Cutoff ${settings.cutoffTimePht} PHT for next-morning delivery. Wave 1 East (${settings.deliveryZones.east.window}): ${settings.deliveryZones.east.subdivisions.join(", ")}. Wave 2 West (${settings.deliveryZones.west.window}): ${settings.deliveryZones.west.subdivisions.join(", ")}. Payment: QR Ph + 1-tap Share GPS Location.`,
     `LIVE MENU TODAY:\n${dishLines.join("\n")}`,
-    `Task: Ask my PHP budget, household size, and pantry items I already have at home (garlic, red onion, etc.). Recommend active dishes, compute my exact total and pantry savings, and end with ONE clickable pre-filled checkout link in this exact format:`,
+    `Task: Ask my preferred language (if not set), PHP budget, household size, and pantry items I already have at home (garlic, red onion, etc.). Recommend active dishes, compute my exact total and pantry savings, and end with ONE clickable pre-filled checkout link in this exact format:`,
     `${cleanOrigin}/checkout?add=<dishId>:<rtc|rte>:<qty>[:<excludedId1>|<excludedId2>],...`,
     `(Example: ${cleanOrigin}/checkout?add=pinakbet-ilocano-pork:rtc:1:red_onion,chicken-adobo-classic:rtc:1:garlic — use only active modes, never coming_soon.)`,
   ].join("\n\n");
