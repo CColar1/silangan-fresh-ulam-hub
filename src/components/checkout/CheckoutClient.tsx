@@ -28,12 +28,16 @@ import {
 } from "@/components/checkout/ShareLocationField";
 import { CutoffCountdownBanner } from "@/components/storefront/CutoffCountdownBanner";
 import { useStorefrontData } from "@/hooks/useStorefrontData";
-import { parseCheckoutAddParam } from "@/lib/checkout-deeplink";
+import {
+  matchDishForDeepLink,
+  parseCheckoutSearchParams,
+  resolveRemovableIngredientIds,
+} from "@/lib/checkout-deeplink";
 import { getFirebaseServices } from "@/lib/firebase/client";
 import { COLLECTIONS, STORAGE_PATHS } from "@/lib/firebase/collections";
 import { computeRtcUnitPricing, formatPhp } from "@/lib/pricing";
 import { getActiveCutoffSchedule } from "@/lib/time";
-import type { CustomerLocationPin, DeliveryZoneId } from "@/types";
+import type { CustomerLocationPin, DeliveryZoneId, MenuItem, StoreSettings } from "@/types";
 
 interface CreatedOrderReceipt {
   orderId: string;
@@ -44,8 +48,19 @@ interface CreatedOrderReceipt {
   receiptUploaded: boolean;
 }
 
-export function CheckoutClient() {
-  const { settings, menuItems, loading: catalogLoading, isDemoMode } = useStorefrontData();
+export interface CheckoutClientProps {
+  initialSettings?: StoreSettings;
+  initialMenuItems?: MenuItem[];
+}
+
+export function CheckoutClient({
+  initialSettings,
+  initialMenuItems,
+}: CheckoutClientProps = {}) {
+  const { settings, menuItems, loading: catalogLoading, isDemoMode } = useStorefrontData({
+    initialSettings,
+    initialMenuItems,
+  });
   const { user, profile, configured, signInWithGoogle } = useAuth();
   const {
     items,
@@ -79,7 +94,7 @@ export function CheckoutClient() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const deepLinkAppliedRef = useRef(false);
 
-  // Pre-fill basket when opened via an AI-generated `/checkout?add=...` link
+  // Pre-fill basket when opened via an AI-generated `/checkout?add=...` link (Claude / ChatGPT)
   useEffect(() => {
     if (deepLinkAppliedRef.current || !hydrated || catalogLoading || menuItems.length === 0) {
       return;
@@ -87,46 +102,23 @@ export function CheckoutClient() {
     if (typeof window === "undefined") return;
 
     const params = new URLSearchParams(window.location.search);
-    const rawAdd = params.get("add");
-    if (!rawAdd) return;
+    const { items: requested, consumedKeys } = parseCheckoutSearchParams(params, menuItems);
+    if (consumedKeys.length === 0) return;
 
     deepLinkAppliedRef.current = true;
-    const requested = parseCheckoutAddParam(rawAdd);
     let addedCount = 0;
+    let fellBackFromRte = false;
 
     for (const req of requested) {
-      const dish = menuItems.find((d) => d.id === req.dishId);
+      const dish = matchDishForDeepLink(menuItems, req.dishId);
       if (!dish) continue;
 
-      if (req.mode === "rtc") {
-        if (dish.modes.rtc.status !== "active" || dish.modes.rtc.remainingPieceSlots <= 0) {
-          continue;
-        }
-        const pricing = computeRtcUnitPricing(dish, req.excludedIngredientIds);
-        const validExcludedIds = dish.ingredients
-          .filter((ing) => ing.removable && req.excludedIngredientIds.includes(ing.ingredientId))
-          .map((ing) => ing.ingredientId);
-        addItem({
-          dishId: dish.id,
-          dishName: dish.name,
-          mode: "rtc",
-          qty: Math.min(req.qty, dish.modes.rtc.remainingPieceSlots),
-          baseUnitPrice: pricing.basePrice,
-          pantrySavingsPerUnit: pricing.pantrySavings,
-          unitPrice: pricing.unitPrice,
-          excludedIngredientIds: validExcludedIds,
-          excludedLabels: pricing.excludedLabels,
-          addOnIds: [],
-          addOnLabels: [],
-          addOnsTotalPerUnit: 0,
-          maxSlots: dish.modes.rtc.remainingPieceSlots,
-          photoUrl: dish.photoRtcUrl,
-        });
-        addedCount += 1;
-      } else {
-        if (dish.modes.rte.status !== "active" || dish.modes.rte.remainingPackSlots <= 0) {
-          continue;
-        }
+      const useRte =
+        req.mode === "rte" &&
+        dish.modes.rte.status === "active" &&
+        dish.modes.rte.remainingPackSlots > 0;
+
+      if (useRte) {
         addItem({
           dishId: dish.id,
           dishName: dish.name,
@@ -144,17 +136,51 @@ export function CheckoutClient() {
           photoUrl: dish.photoRteUrl,
         });
         addedCount += 1;
+        continue;
       }
+
+      if (req.mode === "rte") {
+        fellBackFromRte = true;
+      }
+
+      if (dish.modes.rtc.status !== "active" || dish.modes.rtc.remainingPieceSlots <= 0) {
+        continue;
+      }
+
+      const validExcludedIds = resolveRemovableIngredientIds(dish, req.excludedIngredientIds);
+      const pricing = computeRtcUnitPricing(dish, validExcludedIds);
+      addItem({
+        dishId: dish.id,
+        dishName: dish.name,
+        mode: "rtc",
+        qty: Math.min(req.qty, dish.modes.rtc.remainingPieceSlots),
+        baseUnitPrice: pricing.basePrice,
+        pantrySavingsPerUnit: pricing.pantrySavings,
+        unitPrice: pricing.unitPrice,
+        excludedIngredientIds: validExcludedIds,
+        excludedLabels: pricing.excludedLabels,
+        addOnIds: [],
+        addOnLabels: [],
+        addOnsTotalPerUnit: 0,
+        maxSlots: dish.modes.rtc.remainingPieceSlots,
+        photoUrl: dish.photoRtcUrl,
+      });
+      addedCount += 1;
     }
 
     if (addedCount > 0) {
+      const fallbackNote = fellBackFromRte
+        ? " Ready-to-Eat is coming soon, so Ready-to-Cook kits were loaded instead."
+        : "";
       setDeepLinkNotice(
-        `Loaded ${addedCount} ${addedCount === 1 ? "dish" : "dishes"} from your AI meal plan with live store pricing & pantry savings.`
+        `Loaded ${addedCount} ${addedCount === 1 ? "dish" : "dishes"} from your AI meal plan with live store pricing & pantry savings.${fallbackNote}`
       );
     }
 
-    // Strip `?add=` from the URL so refreshing does not duplicate items
-    params.delete("add");
+    // Strip consumed deep-link params from the URL so refreshing does not duplicate items
+    for (const key of consumedKeys) {
+      params.delete(key);
+    }
     const nextSearch = params.toString();
     const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}`;
     window.history.replaceState({}, "", nextUrl);
