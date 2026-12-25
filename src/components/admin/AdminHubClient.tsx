@@ -114,6 +114,13 @@ export function AdminHubClient() {
   const [cutoffDraft, setCutoffDraft] = useState(liveSettings.cutoffTimePht);
   const [toast, setToast] = useState<string | null>(null);
 
+  // Break-Even & Profit Lever Simulator state (Dual Costing tab)
+  const [simDailyPouches, setSimDailyPouches] = useState<number>(30);
+  const [simRiderFuelCost, setSimRiderFuelCost] = useState<number>(400);
+  const [simIcePrepCost, setSimIcePrepCost] = useState<number>(180);
+  const [simAddOnAttachPct, setSimAddOnAttachPct] = useState<number>(35);
+  const [simAvgAddOnProfit, setSimAvgAddOnProfit] = useState<number>(18);
+
   useEffect(() => {
     setMenuItems(liveMenu);
   }, [liveMenu]);
@@ -415,7 +422,7 @@ export function AdminHubClient() {
     notify("Store settings saved.");
   }
 
-  // Live recalculated dual margins using current ingredient ledger
+  // Live recalculated dual margins + pantry-exclusion margin floors
   const liveDualMargins = useMemo(() => {
     return menuItems.map((dish) => {
       const existing = costings.find((c) => c.dishId === dish.id);
@@ -430,9 +437,68 @@ export function AdminHubClient() {
         cookingOverheadCost: existing?.rte.cookingOverheadCost ?? 16,
         yieldShrinkageFactor: existing?.rte.yieldShrinkageFactor ?? 1.15,
       });
-      return { dish, ...calc };
+
+      let maxDeduction = 0;
+      let actualSavedCost = 0;
+      for (const line of dish.ingredients) {
+        if (!line.removable) continue;
+        maxDeduction += line.deductionPrice;
+        const ing = ingredientMap[line.ingredientId];
+        if (!ing) continue;
+        const factor =
+          line.unit === "g" && ing.unit === "kg"
+            ? 0.001
+            : line.unit === "kg" && ing.unit === "g"
+              ? 1000
+              : 1;
+        actualSavedCost += line.qtyPerUnit * factor * ing.merchantCostPerUnit;
+      }
+
+      const floorPrice = Math.max(0, dish.modes.rtc.pricePerUnit - maxDeduction);
+      const floorCost = Math.max(0, calc.rtc.computedCost - actualSavedCost);
+      const floorMarginPct =
+        floorPrice > 0 ? Math.round(((floorPrice - floorCost) / floorPrice) * 1000) / 10 : 0;
+      const baseProfit = Math.round((dish.modes.rtc.pricePerUnit - calc.rtc.computedCost) * 100) / 100;
+      const floorProfit = Math.round((floorPrice - floorCost) * 100) / 100;
+      const deductionBuffer = Math.round((actualSavedCost - maxDeduction) * 100) / 100;
+
+      return {
+        dish,
+        ...calc,
+        maxDeduction: Math.round(maxDeduction * 100) / 100,
+        actualSavedCost: Math.round(actualSavedCost * 100) / 100,
+        deductionBuffer,
+        floorPrice: Math.round(floorPrice * 100) / 100,
+        floorMarginPct,
+        baseProfit,
+        floorProfit,
+      };
     });
   }, [menuItems, costings, ingredientMap]);
+
+  const profitSim = useMemo(() => {
+    const avgBaseProfit =
+      liveDualMargins.length > 0
+        ? liveDualMargins.reduce((s, x) => s + x.baseProfit, 0) / liveDualMargins.length
+        : 0;
+    const addOnLiftPerPouch = (simAddOnAttachPct / 100) * simAvgAddOnProfit;
+    const contributionPerPouch = avgBaseProfit + addOnLiftPerPouch;
+    const fixedDaily = simRiderFuelCost + simIcePrepCost;
+    const dailyGrossProfit = contributionPerPouch * simDailyPouches;
+    const dailyNetProfit = dailyGrossProfit - fixedDaily;
+    const breakEvenPouches =
+      contributionPerPouch > 0 ? Math.ceil(fixedDaily / contributionPerPouch) : 0;
+
+    return {
+      avgBaseProfit: Math.round(avgBaseProfit * 100) / 100,
+      contributionPerPouch: Math.round(contributionPerPouch * 100) / 100,
+      fixedDaily,
+      dailyGrossProfit: Math.round(dailyGrossProfit),
+      dailyNetProfit: Math.round(dailyNetProfit),
+      monthlyNetProfit: Math.round(dailyNetProfit * 26),
+      breakEvenPouches,
+    };
+  }, [liveDualMargins, simDailyPouches, simRiderFuelCost, simIcePrepCost, simAddOnAttachPct, simAvgAddOnProfit]);
 
   const rteBatchTotals = useMemo(() => {
     const map = new Map<string, number>();
@@ -814,6 +880,117 @@ export function AdminHubClient() {
       {/* Tab 4: Dual-Margin Costing Calculator & DA Benchmarks */}
       {tab === "costing" && (
         <div className="space-y-4">
+          {/* Interactive Daily Profit & Break-Even Simulator */}
+          <section className="space-y-4 rounded-2xl border border-[#0F8A5F]/30 bg-white p-4 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-extrabold text-[#1F2421]">
+                  Daily Profit &amp; Break-Even Simulator
+                </h2>
+                <p className="text-xs text-[#525B56]">
+                  Test daily pouch volume, delivery fuel/rider costs, and add-on attach rate
+                  (using live avg RTC profit of{" "}
+                  <strong className="text-[#0F8A5F] tabular-nums">
+                    {formatPhp(profitSim.avgBaseProfit)}/pouch
+                  </strong>
+                  ).
+                </p>
+              </div>
+              <span className="rounded-full bg-[#E8F6F0] px-3 py-1 text-xs font-extrabold text-[#0F8A5F] tabular-nums">
+                Break-Even: {profitSim.breakEvenPouches} pouches/day
+              </span>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <label className="space-y-1 text-xs font-semibold text-[#525B56]">
+                <span>Daily Pouches Sold: <strong className="text-[#1F2421] tabular-nums">{simDailyPouches}</strong></span>
+                <input
+                  type="range"
+                  min={5}
+                  max={100}
+                  step={1}
+                  value={simDailyPouches}
+                  onChange={(e) => setSimDailyPouches(Number(e.target.value))}
+                  className="w-full accent-[#0F8A5F]"
+                />
+              </label>
+              <label className="space-y-1 text-xs font-semibold text-[#525B56]">
+                <span>Rider + Fuel / Day (₱)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={50}
+                  value={simRiderFuelCost}
+                  onChange={(e) => setSimRiderFuelCost(Number(e.target.value) || 0)}
+                  className="w-full rounded-lg border border-[#E7E2D9] bg-[#FAF8F5] px-2.5 py-1.5 font-bold text-[#1F2421] tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-xs font-semibold text-[#525B56]">
+                <span>Ice + Utilities / Day (₱)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={20}
+                  value={simIcePrepCost}
+                  onChange={(e) => setSimIcePrepCost(Number(e.target.value) || 0)}
+                  className="w-full rounded-lg border border-[#E7E2D9] bg-[#FAF8F5] px-2.5 py-1.5 font-bold text-[#1F2421] tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-xs font-semibold text-[#525B56]">
+                <span>Add-on Attach: <strong className="text-[#C24914] tabular-nums">{simAddOnAttachPct}%</strong> (+₱{simAvgAddOnProfit})</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={simAddOnAttachPct}
+                  onChange={(e) => setSimAddOnAttachPct(Number(e.target.value))}
+                  className="w-full accent-[#C24914]"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={simAvgAddOnProfit}
+                  onChange={(e) => setSimAvgAddOnProfit(Number(e.target.value) || 0)}
+                  aria-label="Average add-on profit in PHP"
+                  className="mt-1 w-full rounded-lg border border-[#E7E2D9] bg-[#FAF8F5] px-2.5 py-1 text-[11px] font-bold text-[#1F2421] tabular-nums"
+                />
+              </label>
+            </div>
+
+            <div className="grid gap-2.5 sm:grid-cols-3">
+              <div className="rounded-xl bg-[#FAF8F5] p-3">
+                <p className="text-[11px] font-semibold text-[#525B56]">Est. Daily Gross Profit</p>
+                <p className="mt-0.5 text-lg font-extrabold text-[#1F2421] tabular-nums">
+                  {formatPhp(profitSim.dailyGrossProfit)}
+                </p>
+              </div>
+              <div
+                className={`rounded-xl p-3 ${
+                  profitSim.dailyNetProfit >= 0 ? "bg-[#E8F6F0]" : "bg-[#FEE2E2]"
+                }`}
+              >
+                <p className="text-[11px] font-semibold text-[#525B56]">Est. Daily Net Profit</p>
+                <p
+                  className={`mt-0.5 text-lg font-extrabold tabular-nums ${
+                    profitSim.dailyNetProfit >= 0 ? "text-[#0F8A5F]" : "text-[#991B1B]"
+                  }`}
+                >
+                  {formatPhp(profitSim.dailyNetProfit)}
+                </p>
+              </div>
+              <div className="rounded-xl bg-[#FCEEE8] p-3">
+                <p className="text-[11px] font-semibold text-[#525B56]">
+                  Est. Monthly Net (26 days)
+                </p>
+                <p className="mt-0.5 text-lg font-extrabold text-[#C24914] tabular-nums">
+                  {formatPhp(profitSim.monthlyNetProfit)}
+                </p>
+              </div>
+            </div>
+          </section>
+
           <section className="overflow-x-auto rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
             <h2 className="mb-3 text-base font-extrabold text-[#1F2421]">
               Dual-Margin Costing Calculator (RTC vs RTE)
@@ -829,23 +1006,78 @@ export function AdminHubClient() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E7E2D9]">
-                {liveDualMargins.map(({ dish, rtc, rte }) => (
+                {liveDualMargins.map(({ dish, rtc, rte, baseProfit }) => (
                   <tr key={dish.id}>
                     <td className="py-2.5 pr-3 font-bold text-[#1F2421]">{dish.name}</td>
                     <td className="py-2.5 pr-3">
                       {formatPhp(dish.modes.rtc.pricePerUnit)} / {formatPhp(rtc.computedCost)}
                     </td>
-                    <td className="py-2.5 pr-3 font-extrabold text-[#0F8A5F]">
-                      {rtc.computedMarginPct}%
+                    <td
+                      className={`py-2.5 pr-3 font-extrabold ${
+                        rtc.computedMarginPct < 24 ? "text-[#C24914]" : "text-[#0F8A5F]"
+                      }`}
+                    >
+                      {rtc.computedMarginPct}% ({formatPhp(baseProfit)})
                     </td>
                     <td className="py-2.5 pr-3">
                       {formatPhp(dish.modes.rte.pricePerPack)} / {formatPhp(rte.computedCost)}
                     </td>
-                    <td className="py-2.5 font-extrabold text-[#C24914]">
+                    <td
+                      className={`py-2.5 font-extrabold ${
+                        rte.computedMarginPct < 22 ? "text-[#991B1B]" : "text-[#C24914]"
+                      }`}
+                    >
                       {rte.computedMarginPct}%
                     </td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </section>
+
+          {/* Pantry-Exclusion Margin Floor Check */}
+          <section className="overflow-x-auto rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
+            <h2 className="mb-1 text-base font-extrabold text-[#1F2421]">
+              RTC Pantry-Exclusion Margin Floor Check
+            </h2>
+            <p className="mb-3 text-xs text-[#525B56]">
+              Shows what happens when a customer unchecks <strong>every</strong> optional pantry
+              item. A positive buffer means you keep more profit per pouch.
+            </p>
+            <table className="w-full text-left text-xs tabular-nums">
+              <thead className="border-b border-[#E7E2D9] text-[#525B56]">
+                <tr>
+                  <th className="py-2 pr-3">Dish</th>
+                  <th className="py-2 pr-3">Max Deduct</th>
+                  <th className="py-2 pr-3">Actual Saved</th>
+                  <th className="py-2 pr-3">Buffer</th>
+                  <th className="py-2 pr-3">Floor Price</th>
+                  <th className="py-2">Floor Margin / Profit</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E7E2D9]">
+                {liveDualMargins.map((row) => {
+                  const negative = row.deductionBuffer < 0;
+                  return (
+                    <tr key={row.dish.id} className={negative ? "bg-[#FEE2E2]/50" : ""}>
+                      <td className="py-2 pr-3 font-bold text-[#1F2421]">{row.dish.name}</td>
+                      <td className="py-2 pr-3">-{formatPhp(row.maxDeduction)}</td>
+                      <td className="py-2 pr-3">{formatPhp(row.actualSavedCost)}</td>
+                      <td
+                        className={`py-2 pr-3 font-extrabold ${
+                          negative ? "text-[#991B1B]" : "text-[#0F8A5F]"
+                        }`}
+                      >
+                        {row.deductionBuffer >= 0 ? "+" : ""}
+                        {formatPhp(row.deductionBuffer)}
+                      </td>
+                      <td className="py-2 pr-3 font-semibold">{formatPhp(row.floorPrice)}</td>
+                      <td className="py-2 font-extrabold text-[#0F8A5F]">
+                        {row.floorMarginPct}% ({formatPhp(row.floorProfit)})
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </section>
@@ -868,9 +1100,25 @@ export function AdminHubClient() {
                   const da = ing.daBenchmarkSlug
                     ? benchmarks.commodities[ing.daBenchmarkSlug]
                     : null;
-                  const spiked = da ? da.prevailingPricePerKg > ing.merchantCostPerUnit : false;
+                  const diffPct =
+                    da && ing.merchantCostPerUnit > 0
+                      ? ((da.prevailingPricePerKg - ing.merchantCostPerUnit) /
+                          ing.merchantCostPerUnit) *
+                        100
+                      : 0;
+                  const severeSpike = diffPct > 10;
+                  const mildSpike = diffPct > 0 && diffPct <= 10;
                   return (
-                    <tr key={ing.id} className={spiked ? "bg-[#FEF3C7]/45" : ""}>
+                    <tr
+                      key={ing.id}
+                      className={
+                        severeSpike
+                          ? "bg-[#FEE2E2]/55"
+                          : mildSpike
+                            ? "bg-[#FEF3C7]/45"
+                            : ""
+                      }
+                    >
                       <td className="py-2 pr-3 font-semibold text-[#1F2421]">{ing.name}</td>
                       <td className="py-2 pr-3 text-[#525B56]">{ing.unit}</td>
                       <td className="py-2 pr-3">
@@ -886,8 +1134,21 @@ export function AdminHubClient() {
                       </td>
                       <td className="py-2 font-semibold">
                         {da ? (
-                          <span className={spiked ? "text-[#C24914]" : "text-[#0F8A5F]"}>
-                            {formatPhp(da.prevailingPricePerKg)}/kg {spiked ? "▲" : ""}
+                          <span
+                            className={
+                              severeSpike
+                                ? "text-[#991B1B]"
+                                : mildSpike
+                                  ? "text-[#C24914]"
+                                  : "text-[#0F8A5F]"
+                            }
+                          >
+                            {formatPhp(da.prevailingPricePerKg)}/kg{" "}
+                            {severeSpike
+                              ? `▲ +${diffPct.toFixed(0)}%`
+                              : mildSpike
+                                ? `▲ +${diffPct.toFixed(0)}%`
+                                : "✓"}
                           </span>
                         ) : (
                           <span className="text-[#525B56]">—</span>
