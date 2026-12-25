@@ -1,0 +1,694 @@
+"use client";
+
+import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import Link from "next/link";
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
+  LogIn,
+  MapPin,
+  Minus,
+  Plus,
+  QrCode,
+  ShieldCheck,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { doc, serverTimestamp, updateDoc } from "firebase/firestore";
+import { getDownloadURL, ref, uploadBytesResumable } from "firebase/storage";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { useCart } from "@/components/cart/CartProvider";
+import { CutoffCountdownBanner } from "@/components/storefront/CutoffCountdownBanner";
+import { useStorefrontData } from "@/hooks/useStorefrontData";
+import { getFirebaseServices } from "@/lib/firebase/client";
+import { COLLECTIONS, STORAGE_PATHS } from "@/lib/firebase/collections";
+import { formatPhp } from "@/lib/pricing";
+import { getActiveCutoffSchedule } from "@/lib/time";
+import type { DeliveryZoneId } from "@/types";
+
+interface CreatedOrderReceipt {
+  orderId: string;
+  subtotal: number;
+  deliveryDate: string;
+  zone: DeliveryZoneId;
+  deliveryWindow: string;
+  receiptUploaded: boolean;
+}
+
+export function CheckoutClient() {
+  const { settings, isDemoMode } = useStorefrontData();
+  const { user, profile, configured, signInWithGoogle } = useAuth();
+  const {
+    items,
+    subtotal,
+    totalPantrySavings,
+    totalRtcPouches,
+    totalRtePouches,
+    updateQty,
+    removeItem,
+    clearCart,
+    hydrated,
+  } = useCart();
+
+  const [name, setName] = useState(profile?.name ?? user?.displayName ?? "");
+  const [phone, setPhone] = useState(profile?.phone ?? "");
+  const [houseAddress, setHouseAddress] = useState("");
+  const [subdivision, setSubdivision] = useState("");
+  const [landmarkNotes, setLandmarkNotes] = useState("");
+
+  const [copiedAmount, setCopiedAmount] = useState(false);
+  const [receiptFile, setReceiptFile] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [createdOrder, setCreatedOrder] = useState<CreatedOrderReceipt | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Zero-Maps-API automatic Barangay Silangan wave assignment
+  const assignedZone = useMemo<{
+    id: DeliveryZoneId;
+    label: string;
+    window: string;
+    description: string;
+  } | null>(() => {
+    if (!subdivision) return null;
+    if (settings.deliveryZones.east.subdivisions.includes(subdivision)) {
+      return {
+        id: "east",
+        label: settings.deliveryZones.east.label,
+        window: settings.deliveryZones.east.window,
+        description: settings.deliveryZones.east.description,
+      };
+    }
+    if (settings.deliveryZones.west.subdivisions.includes(subdivision)) {
+      return {
+        id: "west",
+        label: settings.deliveryZones.west.label,
+        window: settings.deliveryZones.west.window,
+        description: settings.deliveryZones.west.description,
+      };
+    }
+    return null;
+  }, [settings.deliveryZones, subdivision]);
+
+  async function handleCopyAmount(amountToCopy: number) {
+    try {
+      await navigator.clipboard.writeText(amountToCopy.toFixed(2));
+      setCopiedAmount(true);
+      window.setTimeout(() => setCopiedAmount(false), 1800);
+    } catch {
+      // Fallback ignored on restricted WebViews
+    }
+  }
+
+  function handleSaveQr() {
+    const link = document.createElement("a");
+    link.href = settings.qrPhStorageUrl;
+    link.download = "silangan-fresh-qrph.png";
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
+
+  function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0] ?? null;
+    setError(null);
+    if (file && !file.type.startsWith("image/")) {
+      setError("Please upload an image screenshot (JPG, PNG, or WebP) of your QR Ph receipt.");
+      return;
+    }
+    if (file && file.size > 8 * 1024 * 1024) {
+      setError("Receipt image must be smaller than 8 MB.");
+      return;
+    }
+    setReceiptFile(file);
+  }
+
+  async function handleSubmitOrder(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+
+    if (items.length === 0) {
+      setError("Your basket is empty.");
+      return;
+    }
+    if (!name.trim() || !phone.trim() || !houseAddress.trim() || !assignedZone) {
+      setError("Please fill in your name, mobile number, house address, and Barangay Silangan subdivision.");
+      return;
+    }
+    if (!receiptFile) {
+      setError("Please attach your QR Ph payment screenshot before placing your order.");
+      return;
+    }
+
+    setSubmitting(true);
+    setUploadProgress(5);
+
+    try {
+      // Preview / Demo mode when Firebase env vars are not attached yet
+      if (!configured || isDemoMode) {
+        const schedule = getActiveCutoffSchedule(settings.cutoffTimePht, new Date());
+        setUploadProgress(65);
+        await new Promise((r) => window.setTimeout(r, 400));
+        setUploadProgress(100);
+        setCreatedOrder({
+          orderId: `DEMO-${Date.now().toString(36).toUpperCase()}`,
+          subtotal,
+          deliveryDate: schedule.deliveryDate,
+          zone: assignedZone.id,
+          deliveryWindow: assignedZone.window,
+          receiptUploaded: true,
+        });
+        clearCart();
+        return;
+      }
+
+      if (!user) {
+        setError("Please sign in with Google above so we can link your order and receipt to your account.");
+        setSubmitting(false);
+        return;
+      }
+
+      // 1. Create order atomically via trusted server API route
+      const idToken = await user.getIdToken();
+      const response = await fetch("/api/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          customer: {
+            name: name.trim(),
+            phone: phone.trim(),
+            houseAddress: houseAddress.trim(),
+            subdivision,
+            landmarkNotes: landmarkNotes.trim(),
+          },
+          items: items.map((item) => ({
+            dishId: item.dishId,
+            mode: item.mode,
+            qty: item.qty,
+            excludedIngredientIds: item.excludedIngredientIds,
+            addOnIds: item.addOnIds,
+          })),
+        }),
+      });
+
+      const payload = (await response.json()) as {
+        orderId?: string;
+        subtotal?: number;
+        deliveryDate?: string;
+        zone?: DeliveryZoneId;
+        deliveryWindow?: string;
+        error?: string;
+      };
+
+      if (!response.ok || !payload.orderId) {
+        throw new Error(payload.error || "Could not create order.");
+      }
+
+      const orderId = payload.orderId;
+
+      // 2. Upload QR Ph payment screenshot with visible progress (no Background Sync for iOS Safari)
+      const { db, storage } = getFirebaseServices();
+      const ext = receiptFile.name.split(".").pop()?.toLowerCase() || "jpg";
+      const storageRef = ref(storage, STORAGE_PATHS.orderReceipt(orderId, `receipt.${ext}`));
+      const uploadTask = uploadBytesResumable(storageRef, receiptFile, {
+        contentType: receiptFile.type,
+      });
+
+      const downloadUrl = await new Promise<string>((resolve, reject) => {
+        uploadTask.on(
+          "state_changed",
+          (snap) => {
+            const pct = Math.round((snap.bytesTransferred / snap.totalBytes) * 100);
+            setUploadProgress(Math.max(10, pct));
+          },
+          (err) => reject(err),
+          async () => {
+            try {
+              const url = await getDownloadURL(uploadTask.snapshot.ref);
+              resolve(url);
+            } catch (err) {
+              reject(err);
+            }
+          }
+        );
+      });
+
+      // 3. Attach receipt URL to order (payment remains pending for Cloud Function OCR)
+      await updateDoc(doc(db, COLLECTIONS.ORDERS, orderId), {
+        "payment.receiptUrl": downloadUrl,
+        "payment.method": "qrph",
+        "payment.ocrStatus": "pending",
+        "payment.ocrConfidence": null,
+        "payment.refNumber": null,
+        "payment.extractedAmount": null,
+        updatedAt: serverTimestamp(),
+      });
+
+      setCreatedOrder({
+        orderId,
+        subtotal: payload.subtotal ?? subtotal,
+        deliveryDate: payload.deliveryDate ?? "",
+        zone: payload.zone ?? assignedZone.id,
+        deliveryWindow: payload.deliveryWindow ?? assignedZone.window,
+        receiptUploaded: true,
+      });
+      clearCart();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Checkout failed. Please try again.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (createdOrder) {
+    return (
+      <main className="mx-auto max-w-2xl px-4 py-8">
+        <section className="space-y-4 rounded-2xl border border-[#0F8A5F]/30 bg-white p-6 text-center shadow-xs">
+          <CheckCircle2 className="mx-auto h-12 w-12 text-[#0F8A5F]" />
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wide text-[#0F8A5F]">
+              Order Submitted &amp; Receipt Uploaded
+            </p>
+            <h1 className="mt-1 text-2xl font-extrabold text-[#1F2421]">
+              Salamat! Order Received
+            </h1>
+            <p className="mt-1 text-xs font-semibold text-[#525B56] tabular-nums">
+              Ref: {createdOrder.orderId}
+            </p>
+          </div>
+
+          <div className="rounded-xl bg-[#FAF8F5] p-4 text-left text-sm">
+            <div className="flex justify-between py-1">
+              <span className="text-[#525B56]">Total Paid (QR Ph)</span>
+              <strong className="text-[#1F2421] tabular-nums">
+                {formatPhp(createdOrder.subtotal)}
+              </strong>
+            </div>
+            <div className="flex justify-between py-1">
+              <span className="text-[#525B56]">Delivery Wave</span>
+              <strong
+                className={
+                  createdOrder.zone === "east" ? "text-[#0F8A5F]" : "text-[#C24914]"
+                }
+              >
+                {createdOrder.zone === "east" ? "Wave 1 — East Side" : "Wave 2 — West Side"}
+              </strong>
+            </div>
+            <div className="flex justify-between py-1">
+              <span className="text-[#525B56]">Morning Window</span>
+              <strong className="text-[#1F2421] tabular-nums">
+                {createdOrder.deliveryDate} • {createdOrder.deliveryWindow}
+              </strong>
+            </div>
+          </div>
+
+          <p className="text-xs leading-relaxed text-[#525B56]">
+            Our automated receipt verifier will confirm your QR Ph screenshot shortly and move your
+            order into our <strong>3:00 AM palengke prep queue</strong>.
+          </p>
+
+          <Link
+            href="/"
+            className="inline-flex min-h-12 w-full items-center justify-center rounded-xl bg-[#0F8A5F] px-4 py-3 text-sm font-bold text-white"
+          >
+            Back to Storefront
+          </Link>
+        </section>
+      </main>
+    );
+  }
+
+  return (
+    <main className="mx-auto max-w-2xl space-y-4 px-4 py-5 pb-12">
+      <div className="flex items-center justify-between gap-2">
+        <Link
+          href="/"
+          className="inline-flex items-center gap-1.5 text-sm font-bold text-[#0F8A5F]"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Back to Menu
+        </Link>
+        <span className="text-xs font-bold text-[#525B56]">{settings.businessName}</span>
+      </div>
+
+      <CutoffCountdownBanner cutoffTimePht={settings.cutoffTimePht} />
+
+      {!hydrated ? (
+        <div className="h-40 animate-pulse rounded-2xl border border-[#E7E2D9] bg-white" />
+      ) : items.length === 0 ? (
+        <section className="rounded-2xl border border-[#E7E2D9] bg-white p-8 text-center shadow-xs">
+          <p className="text-base font-bold text-[#1F2421]">Your basket is empty</p>
+          <p className="mt-1 text-sm text-[#525B56]">
+            Add Ready-to-Cook kits or Ready-to-Eat pouches before the 7:30 PM cutoff.
+          </p>
+          <Link
+            href="/"
+            className="mt-5 inline-flex min-h-12 items-center justify-center rounded-xl bg-[#0F8A5F] px-6 py-3 text-sm font-bold text-white"
+          >
+            Browse Ulam Menu
+          </Link>
+        </section>
+      ) : (
+        <form onSubmit={(e) => void handleSubmitOrder(e)} className="space-y-4">
+          {/* Mixed Basket Summary */}
+          <section className="space-y-3 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
+            <div className="flex items-center justify-between">
+              <h1 className="text-lg font-extrabold text-[#1F2421]">Your Mixed Basket</h1>
+              <div className="flex gap-1.5 text-[11px] font-bold tabular-nums">
+                {totalRtcPouches > 0 && (
+                  <span className="rounded-full bg-[#E8F6F0] px-2 py-0.5 text-[#0F8A5F]">
+                    {totalRtcPouches} RTC
+                  </span>
+                )}
+                {totalRtePouches > 0 && (
+                  <span className="rounded-full bg-[#FCEEE8] px-2 py-0.5 text-[#C24914]">
+                    {totalRtePouches} RTE
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <ul className="divide-y divide-[#E7E2D9]">
+              {items.map((item) => {
+                const lineTotal = (item.unitPrice + item.addOnsTotalPerUnit) * item.qty;
+                return (
+                  <li key={item.cartKey} className="space-y-2 py-3 first:pt-1 last:pb-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span
+                          className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold text-white ${
+                            item.mode === "rtc" ? "bg-[#0F8A5F]" : "bg-[#C24914]"
+                          }`}
+                        >
+                          {item.mode === "rtc" ? "Ready-to-Cook" : "Ready-to-Eat"}
+                        </span>
+                        <p className="mt-1 text-sm font-bold text-[#1F2421]">{item.dishName}</p>
+                        {item.excludedLabels.length > 0 && (
+                          <p className="text-[11px] font-semibold text-[#C24914]">
+                            No: {item.excludedLabels.join(", ")} (saved{" "}
+                            {formatPhp(item.pantrySavingsPerUnit * item.qty)})
+                          </p>
+                        )}
+                        {item.addOnLabels.length > 0 && (
+                          <p className="text-[11px] font-medium text-[#525B56]">
+                            + {item.addOnLabels.join(", ")}
+                          </p>
+                        )}
+                      </div>
+                      <span className="text-sm font-extrabold text-[#1F2421] tabular-nums">
+                        {formatPhp(lineTotal)}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between">
+                      <div className="inline-flex items-center rounded-lg border border-[#E7E2D9] bg-[#FAF8F5]">
+                        <button
+                          type="button"
+                          aria-label="Decrease quantity"
+                          onClick={() => updateQty(item.cartKey, item.qty - 1)}
+                          className="flex h-8 w-8 items-center justify-center text-[#1F2421]"
+                        >
+                          <Minus className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="min-w-7 text-center text-xs font-bold tabular-nums">
+                          {item.qty}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Increase quantity"
+                          onClick={() => updateQty(item.cartKey, item.qty + 1)}
+                          className="flex h-8 w-8 items-center justify-center text-[#1F2421]"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeItem(item.cartKey)}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#525B56] hover:text-[#C24914]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Remove
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+
+            <div className="border-t border-[#E7E2D9] pt-3">
+              {totalPantrySavings > 0 && (
+                <div className="mb-1 flex justify-between text-xs font-semibold text-[#0F8A5F] tabular-nums">
+                  <span>Pantry exclusion savings</span>
+                  <span>-{formatPhp(totalPantrySavings)}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-base font-extrabold text-[#1F2421] tabular-nums">
+                <span>Exact Amount to Pay</span>
+                <span>{formatPhp(subtotal)}</span>
+              </div>
+            </div>
+          </section>
+
+          {/* Delivery Wave Auto-Assignment & Address */}
+          <section className="space-y-3 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
+            <div className="flex items-center gap-2 text-[#0F8A5F]">
+              <MapPin className="h-5 w-5" />
+              <h2 className="text-base font-bold text-[#1F2421]">
+                Barangay Silangan Delivery Details
+              </h2>
+            </div>
+
+            {configured && !isDemoMode && !user && (
+              <button
+                type="button"
+                onClick={() => void signInWithGoogle()}
+                className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#0F8A5F]/30 bg-[#E8F6F0] px-4 py-2 text-xs font-bold text-[#0F8A5F]"
+              >
+                <LogIn className="h-4 w-4" />
+                Sign in with Google to place order
+              </button>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#1F2421]">Full Name</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={100}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Juan Dela Cruz"
+                  className="w-full rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3.5 py-2.5 text-sm outline-none focus:border-[#0F8A5F]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#1F2421]">
+                  Mobile Number
+                </label>
+                <input
+                  type="tel"
+                  required
+                  maxLength={30}
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="0917 123 4567"
+                  className="w-full rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3.5 py-2.5 text-sm tabular-nums outline-none focus:border-[#0F8A5F]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#1F2421]">
+                Subdivision / Street (Auto-Assigns Wave)
+              </label>
+              <select
+                required
+                value={subdivision}
+                onChange={(e) => setSubdivision(e.target.value)}
+                className="w-full rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3.5 py-2.5 text-sm outline-none focus:border-[#0F8A5F]"
+              >
+                <option value="">Select your Barangay Silangan street / subdivision…</option>
+                <optgroup
+                  label={`${settings.deliveryZones.east.label} (${settings.deliveryZones.east.window})`}
+                >
+                  {settings.deliveryZones.east.subdivisions.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup
+                  label={`${settings.deliveryZones.west.label} (${settings.deliveryZones.west.window})`}
+                >
+                  {settings.deliveryZones.west.subdivisions.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+            </div>
+
+            {assignedZone && (
+              <div
+                className={`rounded-xl px-3.5 py-2.5 text-xs ${
+                  assignedZone.id === "east"
+                    ? "border border-[#0F8A5F]/25 bg-[#E8F6F0] text-[#0F8A5F]"
+                    : "border border-[#C24914]/25 bg-[#FCEEE8] text-[#C24914]"
+                }`}
+              >
+                <p className="font-extrabold tabular-nums">
+                  Assigned: {assignedZone.label} • {assignedZone.window}
+                </p>
+                <p className="mt-0.5 text-[#1F2421]/80">{assignedZone.description}</p>
+              </div>
+            )}
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#1F2421]">
+                House / Block / Lot No.
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={200}
+                value={houseAddress}
+                onChange={(e) => setHouseAddress(e.target.value)}
+                placeholder="Blk 4 Lot 12, Sampaguita St."
+                className="w-full rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3.5 py-2.5 text-sm outline-none focus:border-[#0F8A5F]"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#1F2421]">
+                Landmark / Gate Notes (Optional)
+              </label>
+              <input
+                type="text"
+                maxLength={300}
+                value={landmarkNotes}
+                onChange={(e) => setLandmarkNotes(e.target.value)}
+                placeholder="Blue gate beside sari-sari store; leave with guard if unreachable"
+                className="w-full rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3.5 py-2.5 text-sm outline-none focus:border-[#0F8A5F]"
+              />
+            </div>
+          </section>
+
+          {/* QR Ph Payment & Receipt Upload */}
+          <section className="space-y-4 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
+            <div className="flex items-center gap-2 text-[#C24914]">
+              <QrCode className="h-5 w-5" />
+              <h2 className="text-base font-bold text-[#1F2421]">
+                Pay via QR Ph (GCash / Maya / InstaPay)
+              </h2>
+            </div>
+
+            <div className="flex flex-col items-center gap-3 rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] p-4">
+              <img
+                src={settings.qrPhStorageUrl}
+                alt={`${settings.businessName} QR Ph code`}
+                className="w-56 max-w-full rounded-xl border border-[#E7E2D9] bg-white p-2"
+              />
+              <p className="text-xs font-semibold text-[#525B56]">
+                Account: <strong className="text-[#1F2421]">{settings.qrPhAccountName}</strong>
+              </p>
+              <div className="grid w-full max-w-sm grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={handleSaveQr}
+                  className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-[#E7E2D9] bg-white px-3 py-2 text-xs font-bold text-[#1F2421]"
+                >
+                  <Download className="h-4 w-4 text-[#0F8A5F]" />
+                  Save QR
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyAmount(subtotal)}
+                  className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-[#0F8A5F] px-3 py-2 text-xs font-bold text-white tabular-nums"
+                >
+                  {copiedAmount ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                  {copiedAmount ? "Copied!" : `Copy ${formatPhp(subtotal)}`}
+                </button>
+              </div>
+            </div>
+
+            {/* Payment Screenshot Uploader (no Background Sync for iOS Safari) */}
+            <div>
+              <label className="mb-1.5 block text-xs font-bold text-[#1F2421]">
+                Upload Payment Receipt Screenshot
+              </label>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex min-h-16 w-full flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-[#0F8A5F]/40 bg-[#E8F6F0]/40 px-4 py-3 text-xs font-bold text-[#0F8A5F] transition hover:bg-[#E8F6F0]"
+              >
+                <Upload className="h-5 w-5" />
+                {receiptFile ? receiptFile.name : "Tap to attach GCash / Maya / Bank receipt"}
+              </button>
+
+              {submitting && (
+                <div className="mt-2 space-y-1">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-[#E7E2D9]">
+                    <div
+                      className="h-full bg-[#0F8A5F] transition-all duration-200"
+                      style={{ width: `${uploadProgress}%` }}
+                    />
+                  </div>
+                  <p className="text-right text-[11px] font-semibold text-[#525B56] tabular-nums">
+                    Uploading receipt… {uploadProgress}%
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-start gap-2 rounded-xl bg-[#FAF8F5] px-3 py-2.5 text-[11px] leading-relaxed text-[#525B56]">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0F8A5F]" />
+              <span>
+                Your receipt screenshot is securely stored for{" "}
+                <strong>automated receipt verification</strong> (amount, reference number, and
+                timestamp) and is never visible to delivery riders.
+              </span>
+            </div>
+          </section>
+
+          {error && (
+            <p
+              role="alert"
+              className="rounded-xl border border-[#C24914]/30 bg-[#FCEEE8] px-3.5 py-2.5 text-xs font-bold text-[#C24914]"
+            >
+              {error}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="inline-flex min-h-13 w-full items-center justify-center rounded-xl bg-[#C24914] px-5 py-3.5 text-sm font-extrabold text-white shadow-sm transition hover:bg-[#A63D10] disabled:opacity-60 tabular-nums"
+          >
+            {submitting
+              ? "Submitting Order & Receipt…"
+              : `Place Order • ${formatPhp(subtotal)}`}
+          </button>
+        </form>
+      )}
+    </main>
+  );
+}

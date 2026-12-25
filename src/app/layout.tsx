@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { AuthProvider } from "@/components/auth/AuthProvider";
+import { CartProvider } from "@/components/cart/CartProvider";
 import { InAppBrowserBanner } from "@/components/pwa/InAppBrowserBanner";
 import "./globals.css";
 
@@ -49,8 +50,10 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       </head>
       <body className="min-h-screen bg-[#FAF8F5] text-[#1F2421] antialiased">
         <AuthProvider>
-          <InAppBrowserBanner />
-          {children}
+          <CartProvider>
+            <InAppBrowserBanner />
+            {children}
+          </CartProvider>
         </AuthProvider>
       </body>
     </html>

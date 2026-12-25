@@ -1,0 +1,174 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import { Bike, ShoppingBag, Store } from "lucide-react";
+import { useCart } from "@/components/cart/CartProvider";
+import { InstallPromptCard } from "@/components/pwa/InstallPromptCard";
+import { useStorefrontData } from "@/hooks/useStorefrontData";
+import { formatPhp } from "@/lib/pricing";
+import type { DishMode } from "@/types";
+import { CutoffCountdownBanner } from "./CutoffCountdownBanner";
+import { DualModeDishCard } from "./DualModeDishCard";
+
+type CatalogFilter = "all" | DishMode;
+
+export function StorefrontClient() {
+  const { settings, menuItems, loading, isDemoMode } = useStorefrontData();
+  const { totalItemsCount, totalRtcPouches, totalRtePouches, subtotal } = useCart();
+  const [filter, setFilter] = useState<CatalogFilter>("all");
+
+  const forcedMode: DishMode | null = filter === "all" ? null : filter;
+
+  return (
+    <div className="min-h-screen bg-[#FAF8F5] pb-28">
+      <main className="mx-auto flex max-w-2xl flex-col gap-4 px-4 py-4">
+        {/* Editable Brand Header + Silangan Schedule Pill */}
+        <header className="space-y-3 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="truncate text-[11px] font-bold uppercase tracking-wide text-[#0F8A5F]">
+                {settings.barangay}
+              </p>
+              <h1 className="truncate text-xl font-extrabold tracking-tight text-[#1F2421] sm:text-2xl">
+                {settings.businessName}
+              </h1>
+              <p className="mt-0.5 line-clamp-1 text-xs text-[#525B56]">{settings.tagline}</p>
+            </div>
+
+            <Link
+              href="/checkout"
+              aria-label={`Open basket with ${totalItemsCount} items`}
+              className="relative inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#FCEEE8] text-[#C24914] transition hover:bg-[#C24914] hover:text-white"
+            >
+              <ShoppingBag className="h-5 w-5" />
+              {totalItemsCount > 0 && (
+                <span className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#C24914] px-1 text-[11px] font-extrabold text-white ring-2 ring-white tabular-nums">
+                  {totalItemsCount}
+                </span>
+              )}
+            </Link>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-[#0F8A5F] px-3.5 py-2 text-xs font-bold text-white tabular-nums">
+            <span>Brgy. Silangan</span>
+            <span aria-hidden="true">•</span>
+            <span>East {settings.deliveryZones.east.window}</span>
+            <span aria-hidden="true">|</span>
+            <span>West {settings.deliveryZones.west.window}</span>
+          </div>
+
+          <CutoffCountdownBanner cutoffTimePht={settings.cutoffTimePht} />
+
+          {isDemoMode && (
+            <p className="rounded-lg bg-[#FAF8F5] px-2.5 py-1.5 text-[11px] font-medium text-[#525B56]">
+              Preview Mode — showing seeded Barangay Silangan catalog until Firebase env vars are
+              connected.
+            </p>
+          )}
+        </header>
+
+        <InstallPromptCard />
+
+        {/* Sticky Filter Tabs */}
+        <nav
+          aria-label="Catalog fulfillment filter"
+          className="sticky top-2 z-20 grid grid-cols-3 gap-1 rounded-2xl border border-[#E7E2D9] bg-white/95 p-1.5 shadow-xs backdrop-blur"
+        >
+          {(
+            [
+              { id: "all", label: "All Dishes" },
+              { id: "rtc", label: "Ready-to-Cook" },
+              { id: "rte", label: "Ready-to-Eat" },
+            ] as const
+          ).map((tab) => {
+            const active = filter === tab.id;
+            const activeStyle =
+              tab.id === "rte"
+                ? "bg-[#C24914] text-white"
+                : "bg-[#0F8A5F] text-white";
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilter(tab.id)}
+                className={`min-h-10 rounded-xl px-2 py-2 text-xs font-bold transition ${
+                  active ? activeStyle : "text-[#525B56] hover:bg-[#FAF8F5] hover:text-[#1F2421]"
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Dish Cards */}
+        {loading ? (
+          <div className="space-y-4">
+            {[1, 2].map((n) => (
+              <div
+                key={n}
+                className="h-80 animate-pulse rounded-2xl border border-[#E7E2D9] bg-white"
+              />
+            ))}
+          </div>
+        ) : (
+          <section className="space-y-4">
+            {menuItems.map((dish) => (
+              <DualModeDishCard
+                key={dish.id}
+                dish={dish}
+                forcedMode={forcedMode}
+                isDemoMode={isDemoMode}
+              />
+            ))}
+          </section>
+        )}
+
+        {/* Staff Portal Footer */}
+        <footer className="mt-4 flex flex-wrap items-center justify-center gap-4 border-t border-[#E7E2D9] pt-5 text-xs font-semibold text-[#525B56]">
+          <Link
+            href="/delivery"
+            className="inline-flex items-center gap-1.5 hover:text-[#0F8A5F]"
+          >
+            <Bike className="h-4 w-4 text-[#0F8A5F]" />
+            Rider Portal
+          </Link>
+          <span aria-hidden="true">•</span>
+          <Link
+            href="/admin"
+            className="inline-flex items-center gap-1.5 hover:text-[#C24914]"
+          >
+            <Store className="h-4 w-4 text-[#C24914]" />
+            Owner Merchant Hub
+          </Link>
+        </footer>
+      </main>
+
+      {/* Sticky Bottom Basket Summary Bar */}
+      {totalItemsCount > 0 && (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[#E7E2D9] bg-white/95 px-4 py-3 shadow-lg backdrop-blur">
+          <div className="mx-auto flex max-w-2xl items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-[#1F2421] tabular-nums">
+                {totalItemsCount} {totalItemsCount === 1 ? "pouch" : "pouches"} in basket
+              </p>
+              <p className="truncate text-[11px] font-medium text-[#525B56] tabular-nums">
+                {totalRtcPouches > 0 ? `${totalRtcPouches} RTC` : ""}
+                {totalRtcPouches > 0 && totalRtePouches > 0 ? " • " : ""}
+                {totalRtePouches > 0 ? `${totalRtePouches} RTE` : ""}
+              </p>
+            </div>
+            <Link
+              href="/checkout"
+              className="inline-flex min-h-12 shrink-0 items-center justify-center gap-2 rounded-xl bg-[#C24914] px-5 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-[#A63D10] tabular-nums"
+            >
+              <ShoppingBag className="h-4 w-4" />
+              Checkout • {formatPhp(subtotal)}
+            </Link>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
