@@ -2,10 +2,11 @@
 
 import { useMemo, useState } from "react";
 import { Check, Copy, ExternalLink, Sparkles, X } from "lucide-react";
+import { useStorefrontData } from "@/hooks/useStorefrontData";
 import { buildExternalAiMenuPrompt } from "@/lib/checkout-deeplink";
 
 interface ExternalAiPlannerButtonProps {
-  businessName: string;
+  businessName?: string;
   variant?: "storefront" | "header";
 }
 
@@ -13,6 +14,7 @@ export function ExternalAiPlannerButton({
   businessName,
   variant = "storefront",
 }: ExternalAiPlannerButtonProps) {
+  const { settings, menuItems } = useStorefrontData();
   const [open, setOpen] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [copiedMenuLink, setCopiedMenuLink] = useState(false);
@@ -25,8 +27,13 @@ export function ExternalAiPlannerButton({
   }, []);
 
   const prompt = useMemo(
-    () => buildExternalAiMenuPrompt(origin, businessName),
-    [origin, businessName]
+    () =>
+      buildExternalAiMenuPrompt(
+        origin,
+        businessName ? { ...settings, businessName } : settings,
+        menuItems
+      ),
+    [origin, settings, businessName, menuItems]
   );
 
   const llmsUrl = `${origin}/llms.txt`;

@@ -1,4 +1,5 @@
-import type { DishMode } from "@/types";
+import { formatPhp } from "@/lib/pricing";
+import type { DishMode, MenuItem, StoreSettings } from "@/types";
 
 export interface ParsedDeepLinkItem {
   dishId: string;
@@ -56,15 +57,33 @@ export function parseCheckoutAddParam(raw: string | null | undefined): ParsedDee
 }
 
 /**
- * Builds a concise, ready-to-paste prompt for customers to use inside their own
- * Gemini, ChatGPT, or Claude app so their AI reads the live public menu and
- * returns a 1-tap pre-filled checkout link.
+ * Builds a self-contained, ready-to-paste prompt with today's live menu,
+ * removable pantry deductions, Barangay Silangan waves, and exact pre-filled
+ * checkout link syntax—so Gemini, ChatGPT, or Claude never need to fetch a URL.
  */
-export function buildExternalAiMenuPrompt(appOrigin: string, businessName: string): string {
+export function buildExternalAiMenuPrompt(
+  appOrigin: string,
+  settings: Pick<StoreSettings, "businessName" | "barangay" | "cutoffTimePht" | "deliveryZones">,
+  menuItems: Array<Pick<MenuItem, "id" | "name" | "baseUnit" | "ingredients" | "modes">>
+): string {
   const cleanOrigin = appOrigin.replace(/\/+$/, "");
+
+  const dishLines = menuItems.map((dish) => {
+    const removables = dish.ingredients
+      .filter((i) => i.removable)
+      .map((i) => `${i.ingredientId}(-${formatPhp(i.deductionPrice)})`)
+      .join(", ");
+    const rtcInfo = `RTC ${dish.modes.rtc.status} ${formatPhp(dish.modes.rtc.pricePerUnit)} (${dish.modes.rtc.remainingPieceSlots} left)`;
+    const rteInfo = `RTE ${dish.modes.rte.status} ${formatPhp(dish.modes.rte.pricePerPack)}`;
+    return `- ${dish.name} [id:${dish.id}] (${dish.baseUnit}): ${rtcInfo} | ${rteInfo}${removables ? ` | removable: ${removables}` : ""}`;
+  });
+
   return [
-    `Visit ${cleanOrigin}/llms.txt to read today's live menu, prices, removable pantry deductions, and Barangay Silangan delivery waves for ${businessName}.`,
-    `Help me pick ulam for my household (ask my budget, how many people, and what pantry items I already have like garlic, red onion, or soy sauce).`,
-    `Show my total price and pantry savings, then give me a single clickable pre-filled checkout link using the exact ${cleanOrigin}/checkout?add=... format from the menu.`,
+    `Act as my friendly meal planner for ${settings.businessName} (${settings.barangay}).`,
+    `Rules: Cutoff ${settings.cutoffTimePht} PHT for next-morning delivery. Wave 1 East (${settings.deliveryZones.east.window}): ${settings.deliveryZones.east.subdivisions.join(", ")}. Wave 2 West (${settings.deliveryZones.west.window}): ${settings.deliveryZones.west.subdivisions.join(", ")}. Payment: QR Ph + 1-tap Share GPS Location.`,
+    `LIVE MENU TODAY:\n${dishLines.join("\n")}`,
+    `Task: Ask my PHP budget, household size, and pantry items I already have at home (garlic, red onion, etc.). Recommend active dishes, compute my exact total and pantry savings, and end with ONE clickable pre-filled checkout link in this exact format:`,
+    `${cleanOrigin}/checkout?add=<dishId>:<rtc|rte>:<qty>[:<excludedId1>|<excludedId2>],...`,
+    `(Example: ${cleanOrigin}/checkout?add=pinakbet-ilocano-pork:rtc:1:red_onion,chicken-adobo-classic:rtc:1:garlic — use only active modes, never coming_soon.)`,
   ].join("\n\n");
 }
