@@ -1,0 +1,1007 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Calculator,
+  Check,
+  CheckCircle2,
+  ChefHat,
+  PackageCheck,
+  ReceiptText,
+  Settings,
+  ShoppingBasket,
+  Store,
+  XCircle,
+} from "lucide-react";
+import {
+  collection,
+  doc,
+  onSnapshot,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from "firebase/firestore";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { useStorefrontData } from "@/hooks/useStorefrontData";
+import { DEMO_ADMIN_ORDERS, DEMO_DELIVERY_STOPS } from "@/lib/demo-ops";
+import { getFirebaseServices, isFirebaseConfigured } from "@/lib/firebase/client";
+import { COLLECTIONS, DOC_IDS } from "@/lib/firebase/collections";
+import { computeDualModeCosting, formatPhp } from "@/lib/pricing";
+import {
+  buildSeedCatalogWithCosting,
+  SEED_DA_BENCHMARKS,
+  SEED_INGREDIENTS,
+} from "@/lib/seed-data";
+import type {
+  DaBenchmarksLatest,
+  DeliveryStop,
+  DishModeStatus,
+  Ingredient,
+  MenuCosting,
+  MenuItem,
+  Order,
+  UserProfile,
+} from "@/types";
+
+type AdminTab = "ocr" | "palengke" | "prep" | "costing" | "settings";
+
+const SEED_COSTINGS_INIT = buildSeedCatalogWithCosting().menuCostings.map((c) => ({
+  ...c,
+  updatedAt: new Date().toISOString(),
+}));
+
+const SEED_INGREDIENTS_INIT: Ingredient[] = SEED_INGREDIENTS.map((i) => ({
+  ...i,
+  updatedAt: new Date().toISOString(),
+}));
+
+const SEED_BENCHMARKS_INIT: DaBenchmarksLatest = {
+  ...SEED_DA_BENCHMARKS,
+  updatedAt: new Date().toISOString(),
+};
+
+export function AdminHubClient() {
+  const { settings: liveSettings, menuItems: liveMenu } = useStorefrontData();
+  const { user } = useAuth();
+  const configured = isFirebaseConfigured();
+
+  const [tab, setTab] = useState<AdminTab>("ocr");
+  const [orders, setOrders] = useState<Order[]>(configured ? [] : DEMO_ADMIN_ORDERS);
+  const [stops, setStops] = useState<DeliveryStop[]>(configured ? [] : DEMO_DELIVERY_STOPS);
+  const [ingredients, setIngredients] = useState<Ingredient[]>(
+    configured ? [] : SEED_INGREDIENTS_INIT
+  );
+  const [costings, setCostings] = useState<MenuCosting[]>(
+    configured ? [] : SEED_COSTINGS_INIT
+  );
+  const [benchmarks, setBenchmarks] = useState<DaBenchmarksLatest>(SEED_BENCHMARKS_INIT);
+  const [menuItems, setMenuItems] = useState<MenuItem[]>(liveMenu);
+  const [staff, setStaff] = useState<UserProfile[]>(
+    configured
+      ? []
+      : [
+          {
+            uid: "demo-owner",
+            name: "Silangan Hub Owner",
+            phone: "+639171000001",
+            email: "colarchrslie@gmail.com",
+            role: "admin",
+            active: true,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+          {
+            uid: "demo-rider",
+            name: "Kuya Marco (Silangan Rider)",
+            phone: "+639171000002",
+            email: "rider1@silanganfresh.local",
+            role: "rider",
+            active: true,
+            assignedZones: ["east", "west"],
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        ]
+  );
+
+  // Palengke bought toggles + inline price overrides
+  const [boughtIds, setBoughtIds] = useState<Record<string, boolean>>({});
+  const [businessNameDraft, setBusinessNameDraft] = useState(liveSettings.businessName);
+  const [cutoffDraft, setCutoffDraft] = useState(liveSettings.cutoffTimePht);
+  const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMenuItems(liveMenu);
+  }, [liveMenu]);
+
+  useEffect(() => {
+    setBusinessNameDraft(liveSettings.businessName);
+    setCutoffDraft(liveSettings.cutoffTimePht);
+  }, [liveSettings.businessName, liveSettings.cutoffTimePht]);
+
+  useEffect(() => {
+    if (!configured || !user) return;
+    const { db } = getFirebaseServices();
+    const unsubs = [
+      onSnapshot(collection(db, COLLECTIONS.ORDERS), (snap) => {
+        setOrders(snap.docs.map((d) => d.data() as Order));
+      }),
+      onSnapshot(collection(db, COLLECTIONS.DELIVERY_STOPS), (snap) => {
+        setStops(snap.docs.map((d) => d.data() as DeliveryStop));
+      }),
+      onSnapshot(collection(db, COLLECTIONS.INGREDIENTS), (snap) => {
+        if (!snap.empty) {
+          setIngredients(snap.docs.map((d) => d.data() as Ingredient));
+        }
+      }),
+      onSnapshot(collection(db, COLLECTIONS.MENU_COSTING), (snap) => {
+        if (!snap.empty) {
+          setCostings(snap.docs.map((d) => d.data() as MenuCosting));
+        }
+      }),
+      onSnapshot(doc(db, COLLECTIONS.DA_BENCHMARKS, DOC_IDS.DA_BENCHMARKS_LATEST), (snap) => {
+        if (snap.exists()) setBenchmarks(snap.data() as DaBenchmarksLatest);
+      }),
+      onSnapshot(collection(db, COLLECTIONS.USERS), (snap) => {
+        setStaff(snap.docs.map((d) => d.data() as UserProfile));
+      }),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [configured, user]);
+
+  function notify(msg: string) {
+    setToast(msg);
+    window.setTimeout(() => setToast(null), 2600);
+  }
+
+  const ingredientMap = useMemo(() => {
+    const map: Record<string, Ingredient> = {};
+    for (const ing of ingredients) map[ing.id] = ing;
+    return map;
+  }, [ingredients]);
+
+  const dishMap = useMemo(() => {
+    const map: Record<string, MenuItem> = {};
+    for (const dish of menuItems) map[dish.id] = dish;
+    return map;
+  }, [menuItems]);
+
+  // 1. OCR Verification Queue Actions
+  async function handleApproveOrder(order: Order) {
+    if (!configured || !user) {
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === order.id
+            ? {
+                ...o,
+                fulfillmentStatus: "paid_verified",
+                payment: { ...o.payment, ocrStatus: "approved" },
+              }
+            : o
+        )
+      );
+      notify(`Approved ${order.id} → moved to 3:00 AM Palengke List.`);
+      return;
+    }
+
+    const { db } = getFirebaseServices();
+    await updateDoc(doc(db, COLLECTIONS.ORDERS, order.id), {
+      fulfillmentStatus: "paid_verified",
+      "payment.ocrStatus": "approved",
+      "payment.verifiedBy": user.uid,
+      "payment.verifiedAt": serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    notify(`Approved ${order.id}.`);
+  }
+
+  async function handleRejectOrder(order: Order) {
+    if (!configured || !user) {
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === order.id
+            ? {
+                ...o,
+                fulfillmentStatus: "cancelled",
+                payment: {
+                  ...o.payment,
+                  ocrStatus: "rejected",
+                  rejectionReason: "Receipt mismatch",
+                },
+              }
+            : o
+        )
+      );
+      notify(`Rejected ${order.id} & released reserved piece/pack slots.`);
+      return;
+    }
+
+    const { db } = getFirebaseServices();
+    const batch = writeBatch(db);
+    batch.update(doc(db, COLLECTIONS.ORDERS, order.id), {
+      fulfillmentStatus: "cancelled",
+      "payment.ocrStatus": "rejected",
+      "payment.rejectionReason": "Manual triage rejection",
+      updatedAt: serverTimestamp(),
+    });
+    // Release reserved slots back to menu_items
+    for (const item of order.items) {
+      const dish = dishMap[item.dishId];
+      if (!dish) continue;
+      if (item.mode === "rtc") {
+        batch.update(doc(db, COLLECTIONS.MENU_ITEMS, item.dishId), {
+          "modes.rtc.remainingPieceSlots": Math.min(
+            dish.modes.rtc.dailyPieceCap,
+            dish.modes.rtc.remainingPieceSlots + item.qty
+          ),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.update(doc(db, COLLECTIONS.MENU_ITEMS, item.dishId), {
+          "modes.rte.remainingPackSlots": Math.min(
+            dish.modes.rte.dailyPackCap,
+            dish.modes.rte.remainingPackSlots + item.qty
+          ),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+    await batch.commit();
+    notify(`Rejected ${order.id} & released slots.`);
+  }
+
+  // 2. Smart Palengke Shopping List (aggregates paid_verified RTC orders minus exclusions)
+  const palengkeList = useMemo(() => {
+    const totals = new Map<
+      string,
+      { ingredientId: string; name: string; unit: string; totalQty: number; unitCost: number }
+    >();
+    const verifiedOrders = orders.filter((o) => o.fulfillmentStatus === "paid_verified");
+
+    for (const order of verifiedOrders) {
+      for (const item of order.items) {
+        if (item.mode !== "rtc") continue;
+        const dish = dishMap[item.dishId];
+        if (!dish) continue;
+        const excluded = new Set(item.excludedIngredientIds);
+        for (const line of dish.ingredients) {
+          if (excluded.has(line.ingredientId)) continue;
+          const ing = ingredientMap[line.ingredientId];
+          const existing = totals.get(line.ingredientId);
+          const qtyAdd = line.qtyPerUnit * item.qty;
+          if (existing) {
+            existing.totalQty = Math.round((existing.totalQty + qtyAdd) * 1000) / 1000;
+          } else {
+            totals.set(line.ingredientId, {
+              ingredientId: line.ingredientId,
+              name: ing?.name ?? line.label,
+              unit: line.unit,
+              totalQty: Math.round(qtyAdd * 1000) / 1000,
+              unitCost: ing?.merchantCostPerUnit ?? 0,
+            });
+          }
+        }
+      }
+    }
+    return [...totals.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }, [orders, dishMap, ingredientMap]);
+
+  // 3. Mark Packed (Ready for Rider) -> creates rider-safe delivery_stops/{orderId}
+  async function handleMarkPacked(order: Order) {
+    let totalRtcPouches = 0;
+    let totalRtePouches = 0;
+    const itemsSummary = order.items.map((item) => {
+      if (item.mode === "rtc") totalRtcPouches += item.qty;
+      else totalRtePouches += item.qty;
+      return {
+        dishId: item.dishId,
+        dishName: item.dishName,
+        mode: item.mode,
+        qty: item.qty,
+        addOnLabels: item.addOnLabels,
+      };
+    });
+
+    const stopDoc: DeliveryStop = {
+      orderId: order.id,
+      deliveryDate: order.deliveryDate,
+      zone: order.zone,
+      deliveryWindow: order.deliveryWindow,
+      customerName: order.customer.name,
+      customerPhone: order.customer.phone,
+      houseAddress: order.customer.houseAddress,
+      subdivision: order.customer.subdivision,
+      landmarkNotes: order.customer.landmarkNotes,
+      paymentVerified: true,
+      itemsSummary,
+      totalRtcPouches,
+      totalRtePouches,
+      totalPouches: totalRtcPouches + totalRtePouches,
+      fulfillmentStatus: "packed",
+      riderId: "",
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (!configured || !user) {
+      setOrders((prev) =>
+        prev.map((o) => (o.id === order.id ? { ...o, fulfillmentStatus: "packed" } : o))
+      );
+      setStops((prev) => {
+        const exists = prev.some((s) => s.orderId === order.id);
+        return exists ? prev.map((s) => (s.orderId === order.id ? stopDoc : s)) : [stopDoc, ...prev];
+      });
+      notify(`Marked ${order.id} Packed → now visible in Rider Portal.`);
+      return;
+    }
+
+    const { db } = getFirebaseServices();
+    const batch = writeBatch(db);
+    batch.update(doc(db, COLLECTIONS.ORDERS, order.id), {
+      fulfillmentStatus: "packed",
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, COLLECTIONS.DELIVERY_STOPS, order.id), {
+      ...stopDoc,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    notify(`Marked ${order.id} Packed & sent to Rider Portal.`);
+  }
+
+  // 4. Inline Palengke Cost Update (recalculates Dual-Margin preview immediately)
+  async function handleUpdateIngredientCost(ingredientId: string, nextCost: number) {
+    if (Number.isNaN(nextCost) || nextCost < 0) return;
+
+    setIngredients((prev) =>
+      prev.map((i) => (i.id === ingredientId ? { ...i, merchantCostPerUnit: nextCost } : i))
+    );
+
+    if (configured && user) {
+      const { db } = getFirebaseServices();
+      await updateDoc(doc(db, COLLECTIONS.INGREDIENTS, ingredientId), {
+        merchantCostPerUnit: nextCost,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    notify(`Updated cost for ${ingredientId} to ${formatPhp(nextCost)}.`);
+  }
+
+  // 5. Menu mode toggle & Store settings save
+  async function handleToggleDishModeStatus(
+    dishId: string,
+    mode: "rtc" | "rte",
+    nextStatus: DishModeStatus
+  ) {
+    setMenuItems((prev) =>
+      prev.map((d) =>
+        d.id === dishId
+          ? {
+              ...d,
+              modes: {
+                ...d.modes,
+                [mode]: { ...d.modes[mode], status: nextStatus },
+              },
+            }
+          : d
+      )
+    );
+    if (configured && user) {
+      const { db } = getFirebaseServices();
+      await updateDoc(doc(db, COLLECTIONS.MENU_ITEMS, dishId), {
+        [`modes.${mode}.status`]: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    notify(`Set ${dishId} (${mode.toUpperCase()}) to ${nextStatus}.`);
+  }
+
+  async function handleSaveStoreSettings() {
+    if (configured && user) {
+      const { db } = getFirebaseServices();
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, DOC_IDS.STORE_SETTINGS),
+        {
+          businessName: businessNameDraft.trim() || liveSettings.businessName,
+          cutoffTimePht: cutoffDraft.trim() || liveSettings.cutoffTimePht,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+    notify("Store settings saved.");
+  }
+
+  // Live recalculated dual margins using current ingredient ledger
+  const liveDualMargins = useMemo(() => {
+    return menuItems.map((dish) => {
+      const existing = costings.find((c) => c.dishId === dish.id);
+      const calc = computeDualModeCosting({
+        dishIngredients: dish.ingredients,
+        ingredientMap,
+        rtcPricePerUnit: dish.modes.rtc.pricePerUnit,
+        rtePricePerPack: dish.modes.rte.pricePerPack,
+        rtcPackagingId: existing?.rtc.packagingIngredientId ?? "pouch_rtc_medium",
+        rtePackagingId: existing?.rte.packagingIngredientId ?? "pouch_rte_boilable",
+        labelIngredientId: existing?.rtc.labelIngredientId ?? "thermal_label",
+        cookingOverheadCost: existing?.rte.cookingOverheadCost ?? 16,
+        yieldShrinkageFactor: existing?.rte.yieldShrinkageFactor ?? 1.15,
+      });
+      return { dish, ...calc };
+    });
+  }, [menuItems, costings, ingredientMap]);
+
+  const rteBatchTotals = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const o of orders) {
+      if (o.fulfillmentStatus !== "paid_verified" && o.fulfillmentStatus !== "packed") continue;
+      for (const item of o.items) {
+        if (item.mode === "rte") {
+          map.set(item.dishName, (map.get(item.dishName) ?? 0) + item.qty);
+        }
+      }
+    }
+    return [...map.entries()];
+  }, [orders]);
+
+  return (
+    <main className="mx-auto min-h-screen max-w-5xl space-y-5 px-4 py-5 pb-16">
+      {/* Header */}
+      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
+        <div className="flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#FCEEE8] text-[#C24914]">
+            <Store className="h-6 w-6" />
+          </div>
+          <div>
+            <h1 className="text-xl font-extrabold text-[#1F2421]">Owner Merchant Hub</h1>
+            <p className="text-xs font-medium text-[#525B56]">
+              {businessNameDraft} • 3:00 AM–9:30 AM Operations
+            </p>
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <Link
+            href="/delivery"
+            className="inline-flex min-h-10 items-center rounded-xl border border-[#0F8A5F]/30 bg-[#E8F6F0] px-3 text-xs font-bold text-[#0F8A5F]"
+          >
+            Rider View
+          </Link>
+          <Link
+            href="/"
+            className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-[#E7E2D9] px-3 text-xs font-bold text-[#1F2421]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Storefront
+          </Link>
+        </div>
+      </header>
+
+      {toast && (
+        <div
+          role="status"
+          className="rounded-xl border border-[#0F8A5F]/30 bg-[#E8F6F0] px-4 py-2.5 text-xs font-bold text-[#0F8A5F]"
+        >
+          {toast}
+        </div>
+      )}
+
+      {/* 5 Operational Tabs */}
+      <nav className="flex gap-1.5 overflow-x-auto rounded-2xl border border-[#E7E2D9] bg-white p-1.5 shadow-xs">
+        {(
+          [
+            { id: "ocr", label: "OCR Queue", icon: ReceiptText },
+            { id: "palengke", label: "3AM Palengke", icon: ShoppingBasket },
+            { id: "prep", label: "Prep & Rider", icon: ChefHat },
+            { id: "costing", label: "Dual Costing", icon: Calculator },
+            { id: "settings", label: "Menu & Staff", icon: Settings },
+          ] as const
+        ).map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                active
+                  ? "bg-[#C24914] text-white"
+                  : "text-[#525B56] hover:bg-[#FAF8F5] hover:text-[#1F2421]"
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              {item.label}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Tab 1: OCR Verification Queue */}
+      {tab === "ocr" && (
+        <section className="space-y-4">
+          {orders.map((order) => {
+            const isManual = order.payment.ocrStatus === "manual_review";
+            const isApproved =
+              order.fulfillmentStatus === "paid_verified" ||
+              order.fulfillmentStatus === "packed" ||
+              order.payment.ocrStatus === "auto_approved" ||
+              order.payment.ocrStatus === "approved";
+
+            return (
+              <article
+                key={order.id}
+                className={`grid gap-4 rounded-2xl border bg-white p-4 shadow-xs md:grid-cols-3 ${
+                  isManual ? "border-[#C24914]" : "border-[#E7E2D9]"
+                }`}
+              >
+                <div className="flex flex-col items-center justify-center rounded-xl bg-[#FAF8F5] p-3">
+                  <img
+                    src={order.payment.receiptUrl || "/images/qrph-placeholder.svg"}
+                    alt={`Receipt for ${order.id}`}
+                    className="max-h-48 rounded-lg border border-[#E7E2D9] object-contain"
+                  />
+                </div>
+                <div className="space-y-2 md:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold text-[#525B56] tabular-nums">
+                        {order.id} • {order.customer.name} ({order.zone.toUpperCase()})
+                      </p>
+                      <h2 className="text-lg font-extrabold text-[#1F2421] tabular-nums">
+                        Expected {formatPhp(order.subtotal)}
+                      </h2>
+                    </div>
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-bold ${
+                        isManual
+                          ? "bg-[#FCEEE8] text-[#C24914]"
+                          : isApproved
+                            ? "bg-[#E8F6F0] text-[#0F8A5F]"
+                            : "bg-[#FAF8F5] text-[#525B56]"
+                      }`}
+                    >
+                      {isManual
+                        ? "Tier 2 • Manual Triage"
+                        : isApproved
+                          ? "Tier 1 • Verified"
+                          : order.payment.ocrStatus}
+                    </span>
+                  </div>
+
+                  <div className="rounded-xl bg-[#FAF8F5] p-3 text-xs tabular-nums">
+                    <p>
+                      <strong>Ref #:</strong> {order.payment.refNumber ?? "—"} &nbsp;|&nbsp;{" "}
+                      <strong>Extracted:</strong>{" "}
+                      {order.payment.extractedAmount != null
+                        ? formatPhp(order.payment.extractedAmount)
+                        : "—"}{" "}
+                      &nbsp;|&nbsp; <strong>Confidence:</strong>{" "}
+                      {order.payment.ocrConfidence != null
+                        ? `${Math.round(order.payment.ocrConfidence * 100)}%`
+                        : "—"}
+                    </p>
+                    <p className="mt-1 text-[#525B56]">
+                      {order.items.map((i) => `${i.qty}× ${i.mode.toUpperCase()} ${i.dishName}`).join(" • ")}
+                    </p>
+                  </div>
+
+                  {order.fulfillmentStatus === "pending_payment" && (
+                    <div className="flex gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleApproveOrder(order)}
+                        className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#0F8A5F] px-4 text-xs font-bold text-white"
+                      >
+                        <Check className="h-4 w-4" />
+                        Approve Payment
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleRejectOrder(order)}
+                        className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-[#991B1B] px-4 text-xs font-bold text-[#991B1B]"
+                      >
+                        <XCircle className="h-4 w-4" />
+                        Reject &amp; Release Slots
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </section>
+      )}
+
+      {/* Tab 2: 3:00 AM Smart Palengke Shopping List */}
+      {tab === "palengke" && (
+        <section className="space-y-3 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
+          <div>
+            <h2 className="text-lg font-extrabold text-[#1F2421]">
+              3:00 AM Smart Palengke Shopping List
+            </h2>
+            <p className="text-xs text-[#525B56]">
+              Aggregates all verified RTC orders and automatically subtracts every customer&apos;s
+              unchecked pantry exclusions.
+            </p>
+          </div>
+          {palengkeList.length === 0 ? (
+            <p className="rounded-xl bg-[#FAF8F5] p-6 text-center text-sm text-[#525B56]">
+              No verified RTC orders waiting for the palengke run.
+            </p>
+          ) : (
+            <ul className="divide-y divide-[#E7E2D9]">
+              {palengkeList.map((row) => {
+                const bought = Boolean(boughtIds[row.ingredientId]);
+                return (
+                  <li
+                    key={row.ingredientId}
+                    className="flex flex-wrap items-center justify-between gap-3 py-3"
+                  >
+                    <label className="flex cursor-pointer items-center gap-3">
+                      <input
+                        type="checkbox"
+                        checked={bought}
+                        onChange={(e) =>
+                          setBoughtIds((p) => ({ ...p, [row.ingredientId]: e.target.checked }))
+                        }
+                        className="h-5 w-5 accent-[#0F8A5F]"
+                      />
+                      <div>
+                        <p
+                          className={`text-sm font-bold ${
+                            bought ? "text-[#525B56] line-through" : "text-[#1F2421]"
+                          }`}
+                        >
+                          {row.name}
+                        </p>
+                        <p className="text-xs font-semibold text-[#0F8A5F] tabular-nums">
+                          Buy: {row.totalQty} {row.unit}
+                        </p>
+                      </div>
+                    </label>
+                    <div className="flex items-center gap-1.5 text-xs">
+                      <span className="text-[#525B56]">Actual ₱/{row.unit}:</span>
+                      <input
+                        type="number"
+                        step="0.5"
+                        defaultValue={row.unitCost}
+                        onBlur={(e) =>
+                          void handleUpdateIngredientCost(
+                            row.ingredientId,
+                            Number(e.target.value)
+                          )
+                        }
+                        className="w-20 rounded-lg border border-[#E7E2D9] bg-[#FAF8F5] px-2 py-1 text-right font-bold tabular-nums"
+                      />
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {/* Tab 3: Split Prep & Packing Station + Live Rider Monitor */}
+      {tab === "prep" && (
+        <div className="space-y-4">
+          {/* RTE Batch Cook Queue */}
+          <section className="rounded-2xl border border-[#C24914]/25 bg-[#FCEEE8]/40 p-4">
+            <h2 className="text-sm font-extrabold uppercase text-[#C24914]">
+              RTE Batch Cook Queue (Day-Before Afternoon)
+            </h2>
+            {rteBatchTotals.length === 0 ? (
+              <p className="mt-1 text-xs text-[#525B56]">No active RTE packs in queue.</p>
+            ) : (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {rteBatchTotals.map(([name, qty]) => (
+                  <span
+                    key={name}
+                    className="rounded-lg bg-[#C24914] px-3 py-1.5 text-xs font-bold text-white tabular-nums"
+                  >
+                    {qty}× {name} (Boil-in-Bag)
+                  </span>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* RTC Fresh Prep Packing Cards */}
+          <section className="space-y-3">
+            <h2 className="text-base font-extrabold text-[#1F2421]">
+              RTC Fresh Prep &amp; Packing Queue (4:30 AM–6:30 AM)
+            </h2>
+            {orders
+              .filter((o) => o.fulfillmentStatus === "paid_verified" || o.fulfillmentStatus === "packed")
+              .map((order) => (
+                <article
+                  key={order.id}
+                  className="space-y-3 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold text-[#525B56] tabular-nums">
+                        {order.id} • {order.zone === "east" ? "Wave 1 (East)" : "Wave 2 (West)"} •{" "}
+                        {order.customer.subdivision}
+                      </p>
+                      <h3 className="text-base font-extrabold text-[#1F2421]">
+                        {order.customer.name}
+                      </h3>
+                    </div>
+                    {order.fulfillmentStatus === "packed" ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#E8F6F0] px-3 py-1 text-xs font-bold text-[#0F8A5F]">
+                        <CheckCircle2 className="h-4 w-4" />
+                        Ready for Rider
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleMarkPacked(order)}
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-[#0F8A5F] px-4 text-xs font-bold text-white"
+                      >
+                        <PackageCheck className="h-4 w-4" />
+                        Mark Packed (Ready for Rider)
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    {order.items.map((item, idx) => (
+                      <div key={idx} className="rounded-xl bg-[#FAF8F5] p-2.5 text-xs">
+                        <p className="font-bold text-[#1F2421]">
+                          {item.qty}× [{item.mode.toUpperCase()}] {item.dishName}
+                        </p>
+                        {item.excludedLabels.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap gap-1">
+                            {item.excludedLabels.map((lbl) => (
+                              <span
+                                key={lbl}
+                                className="rounded bg-[#991B1B] px-2 py-0.5 text-[10px] font-extrabold uppercase text-white"
+                              >
+                                NO {lbl}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </article>
+              ))}
+          </section>
+
+          {/* Live Rider Monitor */}
+          <section className="space-y-2 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
+            <h2 className="text-base font-extrabold text-[#1F2421]">Live Rider Monitor</h2>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {stops.map((stop) => (
+                <div
+                  key={stop.orderId}
+                  className={`flex items-center justify-between rounded-xl border p-3 text-xs ${
+                    stop.fulfillmentStatus === "issue"
+                      ? "border-[#991B1B] bg-[#FEE2E2]"
+                      : "border-[#E7E2D9] bg-[#FAF8F5]"
+                  }`}
+                >
+                  <div>
+                    <p className="font-bold text-[#1F2421]">
+                      {stop.orderId} • {stop.customerName}
+                    </p>
+                    <p className="text-[#525B56]">
+                      {stop.zone.toUpperCase()} • {stop.fulfillmentStatus}
+                    </p>
+                  </div>
+                  {stop.fulfillmentStatus === "issue" && (
+                    <AlertTriangle className="h-4 w-4 text-[#991B1B]" />
+                  )}
+                  {stop.podPhotoUrl && (
+                    <img
+                      src={stop.podPhotoUrl}
+                      alt="POD"
+                      className="h-9 w-9 rounded object-cover"
+                    />
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* Tab 4: Dual-Margin Costing Calculator & DA Benchmarks */}
+      {tab === "costing" && (
+        <div className="space-y-4">
+          <section className="overflow-x-auto rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
+            <h2 className="mb-3 text-base font-extrabold text-[#1F2421]">
+              Dual-Margin Costing Calculator (RTC vs RTE)
+            </h2>
+            <table className="w-full text-left text-xs tabular-nums">
+              <thead className="border-b border-[#E7E2D9] text-[#525B56]">
+                <tr>
+                  <th className="py-2 pr-3">Dish</th>
+                  <th className="py-2 pr-3">RTC Price / COGS</th>
+                  <th className="py-2 pr-3">RTC Margin</th>
+                  <th className="py-2 pr-3">RTE Price / COGS</th>
+                  <th className="py-2">RTE Margin</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E7E2D9]">
+                {liveDualMargins.map(({ dish, rtc, rte }) => (
+                  <tr key={dish.id}>
+                    <td className="py-2.5 pr-3 font-bold text-[#1F2421]">{dish.name}</td>
+                    <td className="py-2.5 pr-3">
+                      {formatPhp(dish.modes.rtc.pricePerUnit)} / {formatPhp(rtc.computedCost)}
+                    </td>
+                    <td className="py-2.5 pr-3 font-extrabold text-[#0F8A5F]">
+                      {rtc.computedMarginPct}%
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      {formatPhp(dish.modes.rte.pricePerPack)} / {formatPhp(rte.computedCost)}
+                    </td>
+                    <td className="py-2.5 font-extrabold text-[#C24914]">
+                      {rte.computedMarginPct}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+
+          <section className="overflow-x-auto rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
+            <h2 className="mb-3 text-base font-extrabold text-[#1F2421]">
+              Palengke &amp; Packaging Costs vs DA NCR Benchmark
+            </h2>
+            <table className="w-full text-left text-xs tabular-nums">
+              <thead className="border-b border-[#E7E2D9] text-[#525B56]">
+                <tr>
+                  <th className="py-2 pr-3">Ingredient / Packaging</th>
+                  <th className="py-2 pr-3">Unit</th>
+                  <th className="py-2 pr-3">Actual Cost</th>
+                  <th className="py-2">DA NCR Benchmark</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E7E2D9]">
+                {ingredients.map((ing) => {
+                  const da = ing.daBenchmarkSlug
+                    ? benchmarks.commodities[ing.daBenchmarkSlug]
+                    : null;
+                  const spiked = da ? da.prevailingPricePerKg > ing.merchantCostPerUnit : false;
+                  return (
+                    <tr key={ing.id} className={spiked ? "bg-[#FEF3C7]/45" : ""}>
+                      <td className="py-2 pr-3 font-semibold text-[#1F2421]">{ing.name}</td>
+                      <td className="py-2 pr-3 text-[#525B56]">{ing.unit}</td>
+                      <td className="py-2 pr-3">
+                        <input
+                          type="number"
+                          step="0.5"
+                          defaultValue={ing.merchantCostPerUnit}
+                          onBlur={(e) =>
+                            void handleUpdateIngredientCost(ing.id, Number(e.target.value))
+                          }
+                          className="w-20 rounded border border-[#E7E2D9] bg-white px-2 py-1 text-right font-bold"
+                        />
+                      </td>
+                      <td className="py-2 font-semibold">
+                        {da ? (
+                          <span className={spiked ? "text-[#C24914]" : "text-[#0F8A5F]"}>
+                            {formatPhp(da.prevailingPricePerKg)}/kg {spiked ? "▲" : ""}
+                          </span>
+                        ) : (
+                          <span className="text-[#525B56]">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </section>
+        </div>
+      )}
+
+      {/* Tab 5: Menu, Zones & Staff Settings */}
+      {tab === "settings" && (
+        <div className="space-y-4">
+          <section className="space-y-3 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
+            <h2 className="text-base font-extrabold text-[#1F2421]">Store Identity &amp; Cutoff</h2>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <input
+                type="text"
+                value={businessNameDraft}
+                onChange={(e) => setBusinessNameDraft(e.target.value)}
+                className="rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3.5 py-2.5 text-sm font-semibold"
+              />
+              <input
+                type="text"
+                value={cutoffDraft}
+                onChange={(e) => setCutoffDraft(e.target.value)}
+                placeholder="19:30"
+                className="rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3.5 py-2.5 text-sm font-semibold tabular-nums"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleSaveStoreSettings()}
+              className="min-h-11 rounded-xl bg-[#0F8A5F] px-5 text-xs font-bold text-white"
+            >
+              Save Store Settings
+            </button>
+          </section>
+
+          <section className="space-y-2 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
+            <h2 className="text-base font-extrabold text-[#1F2421]">Dual-Mode Dish Status</h2>
+            {menuItems.map((dish) => (
+              <div
+                key={dish.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FAF8F5] p-3 text-xs"
+              >
+                <span className="font-bold text-[#1F2421]">{dish.name}</span>
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    aria-label={`${dish.name} RTC status`}
+                    value={dish.modes.rtc.status}
+                    onChange={(e) =>
+                      void handleToggleDishModeStatus(
+                        dish.id,
+                        "rtc",
+                        e.target.value as DishModeStatus
+                      )
+                    }
+                    className="rounded-lg border border-[#0F8A5F]/40 bg-white px-2 py-1 font-bold text-[#0F8A5F]"
+                  >
+                    <option value="active">RTC: Active</option>
+                    <option value="coming_soon">RTC: Coming Soon</option>
+                    <option value="sold_out">RTC: Sold Out</option>
+                  </select>
+                  <select
+                    aria-label={`${dish.name} RTE status`}
+                    value={dish.modes.rte.status}
+                    onChange={(e) =>
+                      void handleToggleDishModeStatus(
+                        dish.id,
+                        "rte",
+                        e.target.value as DishModeStatus
+                      )
+                    }
+                    className="rounded-lg border border-[#C24914]/40 bg-white px-2 py-1 font-bold text-[#C24914]"
+                  >
+                    <option value="active">RTE: Active</option>
+                    <option value="coming_soon">RTE: Coming Soon</option>
+                    <option value="sold_out">RTE: Sold Out</option>
+                  </select>
+                </div>
+              </div>
+            ))}
+          </section>
+
+          <section className="space-y-2 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
+            <h2 className="text-base font-extrabold text-[#1F2421]">Staff Roles (Admin / Rider)</h2>
+            {staff.map((member) => (
+              <div
+                key={member.uid}
+                className="flex items-center justify-between rounded-xl bg-[#FAF8F5] px-3 py-2.5 text-xs"
+              >
+                <div>
+                  <p className="font-bold text-[#1F2421]">{member.name}</p>
+                  <p className="text-[#525B56]">{member.email ?? member.phone}</p>
+                </div>
+                <span
+                  className={`rounded-full px-2.5 py-1 font-extrabold uppercase ${
+                    member.role === "admin"
+                      ? "bg-[#FCEEE8] text-[#C24914]"
+                      : "bg-[#E8F6F0] text-[#0F8A5F]"
+                  }`}
+                >
+                  {member.role}
+                </span>
+              </div>
+            ))}
+          </section>
+        </div>
+      )}
+    </main>
+  );
+}

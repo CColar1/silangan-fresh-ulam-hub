@@ -1,0 +1,72 @@
+/**
+ * Client-side Proof of Delivery (POD) photo compression.
+ * Resizes captured camera photos to max 1024px wide JPEG (quality 0.72)
+ * so uploads stay fast on mobile data between 7:00 AM and 9:30 AM.
+ */
+export async function compressPodImage(
+  file: File,
+  maxWidth = 1024,
+  quality = 0.72
+): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+      const targetWidth = Math.max(1, Math.round(img.width * scale));
+      const targetHeight = Math.max(1, Math.round(img.height * scale));
+
+      const canvas = document.createElement("canvas");
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        reject(new Error("Canvas context unavailable for image compression."));
+        return;
+      }
+
+      ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            reject(new Error("Failed to compress Proof of Delivery photo."));
+            return;
+          }
+          resolve(blob);
+        },
+        "image/jpeg",
+        quality
+      );
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("Could not read camera photo."));
+    };
+
+    img.src = objectUrl;
+  });
+}
+
+export function buildMapsNavigateUrl(
+  houseAddress: string,
+  subdivision: string,
+  barangay = "Barangay Silangan, San Mateo, Rizal"
+): { googleMaps: string; waze: string } {
+  const query = encodeURIComponent(`${houseAddress}, ${subdivision}, ${barangay}`);
+  return {
+    googleMaps: `https://www.google.com/maps/search/?api=1&query=${query}`,
+    waze: `https://waze.com/ul?q=${query}&navigate=yes`,
+  };
+}
+
+export function buildRiderSmsHref(phone: string, storeName: string): string {
+  const cleanPhone = phone.replace(/[^\d+]/g, "");
+  const body = encodeURIComponent(
+    `Good morning! Your ${storeName} ulam delivery rider is arriving at your gate in 2 mins.`
+  );
+  return `sms:${cleanPhone}?body=${body}`;
+}

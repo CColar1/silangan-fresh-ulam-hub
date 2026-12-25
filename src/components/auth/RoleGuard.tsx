@@ -27,23 +27,17 @@ export function RoleGuard({ allowedRoles, portalName, children }: RoleGuardProps
 
   if (!configured) {
     return (
-      <div className="mx-auto my-12 max-w-md rounded-2xl border border-[#E7E2D9] bg-white p-6 shadow-xs">
-        <div className="mb-3 flex items-center gap-2 text-[#C24914]">
-          <ShieldAlert className="h-5 w-5" />
-          <h2 className="text-base font-bold">Firebase Not Configured</h2>
-        </div>
-        <p className="text-sm leading-relaxed text-[#525B56]">
-          Add your Firebase Web SDK credentials to <code className="rounded bg-[#FAF8F5] px-1.5 py-0.5">.env.local</code>{" "}
-          (see <code className="rounded bg-[#FAF8F5] px-1.5 py-0.5">.env.example</code>) to enable role-based sign-in for{" "}
-          <strong>{portalName}</strong>.
-        </p>
-        <Link
-          href="/"
-          className="mt-5 inline-flex min-h-12 w-full items-center justify-center rounded-xl bg-[#0F8A5F] px-4 py-3 text-sm font-semibold text-white"
+      <>
+        <div
+          role="status"
+          className="border-b border-[#C24914]/25 bg-[#FCEEE8] px-3 py-2 text-center text-xs font-semibold text-[#1F2421]"
         >
-          Back to Storefront
-        </Link>
-      </div>
+          <strong>Preview Mode:</strong> Displaying seeded demo data for{" "}
+          <strong>{portalName}</strong>. Strict Firebase Auth RBAC activates once{" "}
+          <code className="rounded bg-white px-1 py-0.5">.env.local</code> is configured.
+        </div>
+        {children}
+      </>
     );
   }
 
