@@ -35,10 +35,14 @@ export function getFirebaseAdmin(): {
   storage: Storage;
 } {
   const app = createAdminApp();
+  const databaseId =
+    process.env.FIREBASE_DATABASE_ID ||
+    process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID ||
+    "silangan-fresh-db";
   return {
     app,
     auth: getAuth(app),
-    db: getFirestore(app),
+    db: getFirestore(app, databaseId),
     storage: getStorage(app),
   };
 }
