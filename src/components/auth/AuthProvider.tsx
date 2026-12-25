@@ -9,7 +9,12 @@ import {
   type User,
 } from "firebase/auth";
 import { doc, onSnapshot } from "firebase/firestore";
-import { getFirebaseServices, isFirebaseConfigured } from "@/lib/firebase/client";
+import {
+  configureFirebaseClient,
+  getFirebaseServices,
+  isFirebaseConfigured,
+  type ClientFirebaseConfig,
+} from "@/lib/firebase/client";
 import { COLLECTIONS } from "@/lib/firebase/collections";
 import type { UserProfile, UserRole } from "@/types";
 
@@ -35,7 +40,16 @@ const AuthContext = createContext<AuthContextValue>({
   signOut: async () => {},
 });
 
-export function AuthProvider({ children }: { children: ReactNode }) {
+export function AuthProvider({
+  children,
+  initialFirebaseConfig = null,
+}: {
+  children: ReactNode;
+  initialFirebaseConfig?: ClientFirebaseConfig | null;
+}) {
+  if (initialFirebaseConfig) {
+    configureFirebaseClient(initialFirebaseConfig);
+  }
   const configured = isFirebaseConfigured();
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);

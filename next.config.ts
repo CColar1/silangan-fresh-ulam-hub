@@ -8,8 +8,17 @@ const withSerwist = withSerwistInit({
   reloadOnOnline: true,
 });
 
+const SECURITY_HEADERS = [
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "X-Frame-Options", value: "DENY" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  { key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" },
+  { key: "Permissions-Policy", value: "geolocation=(), microphone=(), camera=(self)" },
+];
+
 const nextConfig: NextConfig = {
   output: "standalone",
+  poweredByHeader: false,
   reactStrictMode: true,
   images: {
     remotePatterns: [
@@ -25,6 +34,17 @@ const nextConfig: NextConfig = {
   },
   async headers() {
     return [
+      {
+        source: "/(.*)",
+        headers: SECURITY_HEADERS,
+      },
+      {
+        source: "/api/:path*",
+        headers: [
+          ...SECURITY_HEADERS,
+          { key: "Cache-Control", value: "no-store, no-cache, must-revalidate, private" },
+        ],
+      },
       {
         source: "/manifest.webmanifest",
         headers: [

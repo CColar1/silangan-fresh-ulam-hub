@@ -2,32 +2,47 @@ import { getApp, getApps, initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, getAuth, type Auth } from "firebase/auth";
 import { connectFirestoreEmulator, getFirestore, type Firestore } from "firebase/firestore";
 import { connectStorageEmulator, getStorage, type FirebaseStorage } from "firebase/storage";
-import appletConfig from "../../../firebase-applet-config.json";
 
-const firebaseConfig = {
-  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || appletConfig.apiKey || "",
-  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || appletConfig.authDomain || "",
-  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || appletConfig.projectId || "",
-  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || appletConfig.storageBucket || "",
-  messagingSenderId:
-    process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || appletConfig.messagingSenderId || "",
-  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || appletConfig.appId || "",
-};
+export interface ClientFirebaseConfig {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  appId: string;
+  databaseId: string;
+}
 
-const databaseId =
-  process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID || appletConfig.firestoreDatabaseId || "silangan-fresh-db";
-
+let runtimeConfig: ClientFirebaseConfig | null = null;
 let emulatorsConnected = false;
 
+/**
+ * Sets runtime Firebase client config injected at request time by the Next.js server.
+ * No API keys or config files are statically imported or baked into client JS chunks.
+ */
+export function configureFirebaseClient(config: ClientFirebaseConfig | null): void {
+  runtimeConfig = config;
+}
+
 export function isFirebaseConfigured(): boolean {
-  return Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
+  return Boolean(runtimeConfig?.apiKey && runtimeConfig?.projectId);
 }
 
 export function getFirebaseApp(): FirebaseApp {
   if (getApps().length > 0) {
     return getApp();
   }
-  return initializeApp(firebaseConfig);
+  if (!runtimeConfig) {
+    throw new Error("Firebase runtime configuration has not been initialized.");
+  }
+  return initializeApp({
+    apiKey: runtimeConfig.apiKey,
+    authDomain: runtimeConfig.authDomain,
+    projectId: runtimeConfig.projectId,
+    storageBucket: runtimeConfig.storageBucket,
+    messagingSenderId: runtimeConfig.messagingSenderId,
+    appId: runtimeConfig.appId,
+  });
 }
 
 export function getFirebaseServices(): {
@@ -38,7 +53,7 @@ export function getFirebaseServices(): {
 } {
   const app = getFirebaseApp();
   const auth = getAuth(app);
-  const db = getFirestore(app, databaseId);
+  const db = getFirestore(app, runtimeConfig?.databaseId || "silangan-fresh-db");
   const storage = getStorage(app);
 
   if (

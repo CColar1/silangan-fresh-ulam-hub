@@ -1,8 +1,14 @@
-import { NextResponse } from "next/server";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdmin } from "@/lib/firebase/admin";
 import { COLLECTIONS, DOC_IDS } from "@/lib/firebase/collections";
 import { computeRtcUnitPricing } from "@/lib/pricing";
+import {
+  checkRateLimit,
+  getClientIp,
+  jsonNoStore,
+  readBoundedJson,
+  verifySameOrigin,
+} from "@/lib/security";
 import { getActiveCutoffSchedule } from "@/lib/time";
 import type {
   DeliveryZoneId,
@@ -48,38 +54,98 @@ function resolveZoneForSubdivision(
   return null;
 }
 
+function methodNotAllowed() {
+  return jsonNoStore({ error: "Method not allowed." }, 405, { Allow: "POST" });
+}
+
+export function GET() {
+  return methodNotAllowed();
+}
+export function PUT() {
+  return methodNotAllowed();
+}
+export function PATCH() {
+  return methodNotAllowed();
+}
+export function DELETE() {
+  return methodNotAllowed();
+}
+
 export async function POST(request: Request) {
   try {
-    const authHeader = request.headers.get("authorization") ?? "";
-    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    if (!token) {
-      return NextResponse.json(
-        { error: "Sign in is required to place an order." },
-        { status: 401 }
+    // 1. Strict same-origin enforcement (blocks external sites from calling this API)
+    if (!verifySameOrigin(request)) {
+      return jsonNoStore({ error: "Cross-origin requests are not permitted." }, 403);
+    }
+
+    // 2. Per-IP sliding-window rate limit (20 requests / 10 min)
+    const ipLimit = checkRateLimit(`orders:ip:${getClientIp(request)}`, 20, 10 * 60 * 1000);
+    if (!ipLimit.allowed) {
+      return jsonNoStore(
+        { error: "Too many checkout requests. Please wait a moment and try again." },
+        429,
+        { "Retry-After": String(ipLimit.retryAfterSec) }
       );
     }
 
+    // 3. Require valid, non-revoked Firebase Auth Bearer ID token
+    const authHeader = request.headers.get("authorization") ?? "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!token || token.length > 8192) {
+      return jsonNoStore({ error: "Sign in is required to place an order." }, 401);
+    }
+
     const { auth, db } = getFirebaseAdmin();
-    const decoded = await auth.verifyIdToken(token);
-    const body = (await request.json()) as CreateOrderBody;
+    let decoded;
+    try {
+      decoded = await auth.verifyIdToken(token, true);
+    } catch {
+      return jsonNoStore({ error: "Authentication expired. Please sign in again." }, 401);
+    }
 
-    const customerName = body?.customer?.name?.trim() ?? "";
-    const customerPhone = body?.customer?.phone?.trim() ?? "";
-    const houseAddress = body?.customer?.houseAddress?.trim() ?? "";
-    const subdivision = body?.customer?.subdivision?.trim() ?? "";
-    const landmarkNotes = (body?.customer?.landmarkNotes ?? "").trim().slice(0, 300);
+    // 4. Per-UID sliding-window rate limit (10 orders / 10 min)
+    const uidLimit = checkRateLimit(`orders:uid:${decoded.uid}`, 10, 10 * 60 * 1000);
+    if (!uidLimit.allowed) {
+      return jsonNoStore(
+        { error: "Order rate limit reached. Please try again shortly." },
+        429,
+        { "Retry-After": String(uidLimit.retryAfterSec) }
+      );
+    }
 
-    if (!customerName || !customerPhone || !houseAddress || !subdivision) {
-      return NextResponse.json(
-        { error: "Please complete name, mobile number, house address, and subdivision." },
-        { status: 400 }
+    // 5. Enforce JSON Content-Type and 32 KB max payload size
+    const parsed = await readBoundedJson<CreateOrderBody>(request, 32 * 1024);
+    if (!parsed.ok) {
+      return jsonNoStore({ error: parsed.error }, parsed.status);
+    }
+    const body = parsed.data;
+
+    const customerName = String(body?.customer?.name ?? "").trim();
+    const customerPhone = String(body?.customer?.phone ?? "").trim();
+    const houseAddress = String(body?.customer?.houseAddress ?? "").trim();
+    const subdivision = String(body?.customer?.subdivision ?? "").trim();
+    const landmarkNotes = String(body?.customer?.landmarkNotes ?? "").trim().slice(0, 300);
+
+    if (
+      !customerName ||
+      customerName.length > 100 ||
+      !customerPhone ||
+      customerPhone.length > 30 ||
+      !houseAddress ||
+      houseAddress.length > 200 ||
+      !subdivision ||
+      subdivision.length > 120
+    ) {
+      return jsonNoStore(
+        { error: "Please provide valid name, mobile number, house address, and subdivision." },
+        400
       );
     }
 
     if (!Array.isArray(body?.items) || body.items.length === 0 || body.items.length > 30) {
-      return NextResponse.json(
+      return jsonNoStore(
         { error: "Your basket must contain between 1 and 30 line items." },
-        { status: 400 }
+        400
       );
     }
 
@@ -100,7 +166,6 @@ export async function POST(request: Request) {
 
       const schedule = getActiveCutoffSchedule(settings.cutoffTimePht, new Date());
 
-      // Deduplicate Firestore dish reads inside the transaction
       const uniqueDishIds = [...new Set(body.items.map((i) => String(i.dishId)))];
       const dishSnaps = await Promise.all(
         uniqueDishIds.map((id) => tx.get(db.collection(COLLECTIONS.MENU_ITEMS).doc(id)))
@@ -113,7 +178,6 @@ export async function POST(request: Request) {
         }
       }
 
-      // Track slot decrements per dish & mode so multiple lines of the same dish deduct accurately
       const rtcDecrementMap = new Map<string, number>();
       const rteDecrementMap = new Map<string, number>();
       const authoritativeItems: OrderItem[] = [];
@@ -126,7 +190,7 @@ export async function POST(request: Request) {
         }
         const dish = dishMap.get(String(line.dishId));
         if (!dish) {
-          throw new Error(`DISH_NOT_FOUND:${line.dishId}`);
+          throw new Error("DISH_NOT_FOUND");
         }
 
         if (line.mode === "rtc") {
@@ -140,7 +204,7 @@ export async function POST(request: Request) {
           rtcDecrementMap.set(dish.id, nextDec);
 
           const excludedIds = Array.isArray(line.excludedIngredientIds)
-            ? [...new Set(line.excludedIngredientIds.map(String))]
+            ? [...new Set(line.excludedIngredientIds.slice(0, 25).map(String))]
             : [];
           const pricing = computeRtcUnitPricing(dish, excludedIds);
           const validExcludedIds = dish.ingredients
@@ -173,7 +237,7 @@ export async function POST(request: Request) {
           rteDecrementMap.set(dish.id, nextDec);
 
           const addOnIdSet = new Set(
-            Array.isArray(line.addOnIds) ? line.addOnIds.map(String) : []
+            Array.isArray(line.addOnIds) ? line.addOnIds.slice(0, 15).map(String) : []
           );
           const chosenAddOns = dish.modes.rte.addOns.filter((a) => addOnIdSet.has(a.id));
           const addOnsTotalPerUnit = roundMoney(
@@ -201,7 +265,6 @@ export async function POST(request: Request) {
         }
       }
 
-      // Apply atomic slot decrements
       const now = FieldValue.serverTimestamp();
       for (const dishId of new Set([...rtcDecrementMap.keys(), ...rteDecrementMap.keys()])) {
         const dish = dishMap.get(dishId)!;
@@ -225,10 +288,10 @@ export async function POST(request: Request) {
         customerUid: decoded.uid,
         deliveryDate: schedule.deliveryDate,
         customer: {
-          name: customerName.slice(0, 100),
-          phone: customerPhone.slice(0, 30),
-          houseAddress: houseAddress.slice(0, 200),
-          subdivision: subdivision.slice(0, 120),
+          name: customerName,
+          phone: customerPhone,
+          houseAddress,
+          subdivision,
           landmarkNotes,
         },
         zone: resolvedZone.zone,
@@ -260,17 +323,20 @@ export async function POST(request: Request) {
       };
     });
 
-    return NextResponse.json(result, { status: 201 });
+    return jsonNoStore(result, 201);
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to create order.";
-    if (
-      message.startsWith("INVALID_") ||
-      message.startsWith("DISH_NOT_FOUND:") ||
-      message.startsWith("MODE_UNAVAILABLE:") ||
-      message.startsWith("INSUFFICIENT_SLOTS:")
-    ) {
-      return NextResponse.json({ error: message }, { status: 400 });
+    const code = err instanceof Error ? err.message : "";
+    if (code === "INVALID_SUBDIVISION") {
+      return jsonNoStore({ error: "Selected subdivision is outside Barangay Silangan zones." }, 400);
     }
-    return NextResponse.json({ error: message }, { status: 500 });
+    if (code === "INVALID_QUANTITY" || code === "INVALID_MODE" || code === "DISH_NOT_FOUND") {
+      return jsonNoStore({ error: "One or more basket items are invalid." }, 400);
+    }
+    if (code.startsWith("MODE_UNAVAILABLE:") || code.startsWith("INSUFFICIENT_SLOTS:")) {
+      return jsonNoStore({ error: code.split(":")[1] || "Item currently unavailable." }, 409);
+    }
+    // Never leak internal server/Firebase errors to API clients
+    console.error("[POST /api/orders] internal error:", code);
+    return jsonNoStore({ error: "Unable to process order right now. Please try again." }, 500);
   }
 }

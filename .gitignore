@@ -17,6 +17,7 @@ public/swe-worker-*.js.map
 .env
 .env.local
 .env.*.local
+firebase-applet-config.json
 service-account*.json
 
 # Firebase emulator debug logs

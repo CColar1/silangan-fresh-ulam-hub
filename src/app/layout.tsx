@@ -3,7 +3,10 @@ import type { ReactNode } from "react";
 import { AuthProvider } from "@/components/auth/AuthProvider";
 import { CartProvider } from "@/components/cart/CartProvider";
 import { InAppBrowserBanner } from "@/components/pwa/InAppBrowserBanner";
+import { getServerFirebaseWebConfig } from "@/lib/firebase/server-config";
 import "./globals.css";
+
+export const dynamic = "force-dynamic";
 
 const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim() || "http://localhost:3000";
 
@@ -38,6 +41,8 @@ export const viewport: Viewport = {
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
+  const firebaseWebConfig = getServerFirebaseWebConfig();
+
   return (
     <html lang="en">
       <head>
@@ -49,7 +54,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         />
       </head>
       <body className="min-h-screen bg-[#FAF8F5] text-[#1F2421] antialiased">
-        <AuthProvider>
+        <AuthProvider initialFirebaseConfig={firebaseWebConfig}>
           <CartProvider>
             <InAppBrowserBanner />
             {children}
