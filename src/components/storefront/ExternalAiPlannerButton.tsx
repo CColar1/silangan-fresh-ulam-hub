@@ -14,7 +14,7 @@ export function ExternalAiPlannerButton({
   businessName,
   variant = "storefront",
 }: ExternalAiPlannerButtonProps) {
-  const { settings, menuItems } = useStorefrontData();
+  const { settings } = useStorefrontData();
   const [open, setOpen] = useState(false);
   const [language, setLanguage] = useState<PlannerLanguage>("ask");
   const [copiedPrompt, setCopiedPrompt] = useState(false);
@@ -28,14 +28,8 @@ export function ExternalAiPlannerButton({
   }, []);
 
   const prompt = useMemo(
-    () =>
-      buildExternalAiMenuPrompt(
-        origin,
-        businessName ? { ...settings, businessName } : settings,
-        menuItems,
-        language
-      ),
-    [origin, settings, businessName, menuItems, language]
+    () => buildExternalAiMenuPrompt(origin, businessName || settings.businessName, language),
+    [origin, businessName, settings.businessName, language]
   );
 
   const llmsUrl = `${origin}/llms.txt`;
