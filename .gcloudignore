@@ -1,0 +1,25 @@
+# Version control & local secrets
+.git/
+.gitignore
+.env
+.env.*
+service-account*.json
+
+# Build caches & dev artifacts (keep .next/, node_modules/, public/ for --no-build)
+.next/cache/
+node_modules/.cache/
+.cache/
+.turbo/
+coverage/
+*.map
+*.d.ts
+*.tsbuildinfo
+
+# Separate Cloud Functions workspace & local scripts
+functions/
+scripts/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+pubsub-debug.log
+.firebase/
