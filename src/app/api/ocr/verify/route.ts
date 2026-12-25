@@ -46,9 +46,8 @@ async function runGeminiFlashLiteFallback(
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=${encodeURIComponent(
-    apiKey
-  )}`;
+  const endpoint =
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent";
 
   const prompt = [
     "Extract payment receipt details from this Philippine e-wallet or bank transfer screenshot (GCash, Maya, InstaPay, SeaBank, GoTyme, BPI, UnionBank).",
@@ -59,7 +58,10 @@ async function runGeminiFlashLiteFallback(
 
   const resp = await fetch(endpoint, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
     body: JSON.stringify({
       contents: [
         {
@@ -177,8 +179,9 @@ export async function POST(request: Request) {
     if (!(receiptFile instanceof File)) {
       return jsonNoStore({ error: "Please attach a receipt image file." }, 400);
     }
-    if (!receiptFile.type.startsWith("image/")) {
-      return jsonNoStore({ error: "Receipt must be an image (JPG, PNG, or WebP)." }, 415);
+    const ALLOWED_RECEIPT_MIMES = new Set(["image/jpeg", "image/png", "image/webp"]);
+    if (!ALLOWED_RECEIPT_MIMES.has(receiptFile.type.toLowerCase())) {
+      return jsonNoStore({ error: "Receipt must be a JPG, PNG, or WebP image." }, 415);
     }
     if (receiptFile.size === 0 || receiptFile.size > MAX_RECEIPT_BYTES) {
       return jsonNoStore({ error: "Receipt image must be smaller than 5 MB." }, 413);
@@ -204,8 +207,8 @@ export async function POST(request: Request) {
 
     if (
       !isAdminClaim &&
-      typeof order.editableUntil?.toMillis === "function" &&
-      Date.now() > order.editableUntil.toMillis()
+      (typeof order.editableUntil?.toMillis !== "function" ||
+        Date.now() > order.editableUntil.toMillis())
     ) {
       return jsonNoStore({ error: "Order cutoff window has passed." }, 409);
     }
@@ -371,6 +374,7 @@ export async function POST(request: Request) {
       "payment.receiptTimestamp": safeTimestamp,
       "payment.ocrProvider": ocrProvider,
       "payment.ocrReason": safeReason,
+      "payment.rejectionReason": FieldValue.delete(),
       fulfillmentStatus: decision.fulfillmentStatus,
       updatedAt: FieldValue.serverTimestamp(),
     };
