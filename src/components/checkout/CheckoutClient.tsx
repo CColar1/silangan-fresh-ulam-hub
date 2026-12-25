@@ -61,6 +61,7 @@ export function CheckoutClient() {
 
   const [copiedAmount, setCopiedAmount] = useState(false);
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
+  const [refNumberHint, setRefNumberHint] = useState("");
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -214,44 +215,67 @@ export function CheckoutClient() {
       }
 
       const orderId = payload.orderId;
+      setUploadProgress(35);
 
-      // 2. Upload QR Ph payment screenshot with visible progress (no Background Sync for iOS Safari)
-      const { db, storage } = getFirebaseServices();
-      const ext = receiptFile.name.split(".").pop()?.toLowerCase() || "jpg";
-      const storageRef = ref(storage, STORAGE_PATHS.orderReceipt(orderId, `receipt.${ext}`));
-      const uploadTask = uploadBytesResumable(storageRef, receiptFile, {
-        contentType: receiptFile.type,
-      });
+      // 2. Best-effort upload to Firebase Storage (skipped gracefully if bucket is unprovisioned on Starter Tier)
+      let downloadUrl = "";
+      try {
+        const { db, storage } = getFirebaseServices();
+        const ext = receiptFile.name.split(".").pop()?.toLowerCase() || "jpg";
+        const storageRef = ref(storage, STORAGE_PATHS.orderReceipt(orderId, `receipt.${ext}`));
+        const uploadTask = uploadBytesResumable(storageRef, receiptFile, {
+          contentType: receiptFile.type,
+        });
 
-      const downloadUrl = await new Promise<string>((resolve, reject) => {
-        uploadTask.on(
-          "state_changed",
-          (snap) => {
-            const pct = Math.round((snap.bytesTransferred / snap.totalBytes) * 100);
-            setUploadProgress(Math.max(10, pct));
-          },
-          (err) => reject(err),
-          async () => {
-            try {
-              const url = await getDownloadURL(uploadTask.snapshot.ref);
-              resolve(url);
-            } catch (err) {
-              reject(err);
+        downloadUrl = await new Promise<string>((resolve, reject) => {
+          uploadTask.on(
+            "state_changed",
+            (snap) => {
+              const pct = Math.round((snap.bytesTransferred / snap.totalBytes) * 100);
+              setUploadProgress(Math.max(35, Math.min(75, pct)));
+            },
+            (err) => reject(err),
+            async () => {
+              try {
+                const url = await getDownloadURL(uploadTask.snapshot.ref);
+                resolve(url);
+              } catch (err) {
+                reject(err);
+              }
             }
-          }
-        );
-      });
+          );
+        });
 
-      // 3. Attach receipt URL to order (payment remains pending for Cloud Function OCR)
-      await updateDoc(doc(db, COLLECTIONS.ORDERS, orderId), {
-        "payment.receiptUrl": downloadUrl,
-        "payment.method": "qrph",
-        "payment.ocrStatus": "pending",
-        "payment.ocrConfidence": null,
-        "payment.refNumber": null,
-        "payment.extractedAmount": null,
-        updatedAt: serverTimestamp(),
+        await updateDoc(doc(db, COLLECTIONS.ORDERS, orderId), {
+          "payment.receiptUrl": downloadUrl,
+          "payment.method": "qrph",
+          "payment.ocrStatus": "pending",
+          "payment.ocrConfidence": null,
+          "payment.refNumber": null,
+          "payment.extractedAmount": null,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Proceed straight to server-side Hybrid OCR even if Storage upload is unavailable
+      }
+
+      // 3. Call secured server-side Hybrid OCR (Tesseract.js -> Gemini Flash-Lite fallback)
+      setUploadProgress(85);
+      const ocrForm = new FormData();
+      ocrForm.append("orderId", orderId);
+      if (refNumberHint.trim()) {
+        ocrForm.append("refNumberHint", refNumberHint.trim());
+      }
+      ocrForm.append("receipt", receiptFile);
+
+      const ocrResponse = await fetch("/api/ocr/verify", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: ocrForm,
       });
+      setUploadProgress(100);
 
       setCreatedOrder({
         orderId,
@@ -259,7 +283,7 @@ export function CheckoutClient() {
         deliveryDate: payload.deliveryDate ?? "",
         zone: payload.zone ?? assignedZone.id,
         deliveryWindow: payload.deliveryWindow ?? assignedZone.window,
-        receiptUploaded: true,
+        receiptUploaded: ocrResponse.ok || Boolean(downloadUrl),
       });
       clearCart();
     } catch (err) {
@@ -621,6 +645,21 @@ export function CheckoutClient() {
                   {copiedAmount ? "Copied!" : `Copy ${formatPhp(subtotal)}`}
                 </button>
               </div>
+            </div>
+
+            {/* Optional Reference Number Hint (speeds up Hybrid OCR & duplicate blocking) */}
+            <div>
+              <label className="mb-1 block text-xs font-bold text-[#1F2421]">
+                Reference Number <span className="font-normal text-[#525B56]">(optional, from GCash / Maya receipt)</span>
+              </label>
+              <input
+                type="text"
+                maxLength={60}
+                value={refNumberHint}
+                onChange={(e) => setRefNumberHint(e.target.value)}
+                placeholder="e.g. 9021 844 210"
+                className="w-full rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3.5 py-2.5 text-sm font-semibold tabular-nums outline-none focus:border-[#0F8A5F]"
+              />
             </div>
 
             {/* Payment Screenshot Uploader (no Background Sync for iOS Safari) */}

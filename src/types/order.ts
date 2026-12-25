@@ -47,13 +47,20 @@ export interface OrderItem {
   lineTotal: number;
 }
 
+export type OcrProvider = "tesseract" | "gemini_flash_lite" | "manual";
+
 export interface OrderPayment {
   method: "qrph";
   receiptUrl: string;
   ocrStatus: OcrStatus;
   ocrConfidence: number | null;
   refNumber: string | null;
+  refNumberNormalized?: string | null;
   extractedAmount: number | null;
+  extractedRecipient?: string | null;
+  receiptTimestamp?: string | null;
+  ocrProvider?: OcrProvider;
+  ocrReason?: string | null;
   verifiedBy?: string;
   verifiedAt?: FirestoreTimestamp;
   rejectionReason?: string;

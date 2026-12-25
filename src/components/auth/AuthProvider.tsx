@@ -116,12 +116,16 @@ export function AuthProvider({
     };
   }, [configured]);
 
-  const effectiveRole: UserRole =
-    profile?.active === false
+  const isBootstrappedOwner =
+    user?.email === "colarchrslie@gmail.com" && user?.emailVerified === true;
+
+  const effectiveRole: UserRole = isBootstrappedOwner
+    ? "admin"
+    : profile?.active === false
       ? "customer"
       : profile?.role ?? claimRole ?? "customer";
 
-  const active = profile ? profile.active : true;
+  const active = isBootstrappedOwner ? true : profile ? profile.active : true;
 
   async function signInWithGoogle() {
     if (!configured) return;

@@ -52,6 +52,15 @@
       ]
     },
     {
+      "collectionGroup": "delivery_stops",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "deliveryDate", "order": "ASCENDING" },
+        { "fieldPath": "riderId", "order": "ASCENDING" },
+        { "fieldPath": "fulfillmentStatus", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "waitlist_rte",
       "queryScope": "COLLECTION",
       "fields": [

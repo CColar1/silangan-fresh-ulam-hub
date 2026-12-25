@@ -20,6 +20,10 @@ const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
   reactStrictMode: true,
+  serverExternalPackages: ["tesseract.js"],
+  outputFileTracingIncludes: {
+    "/api/ocr/verify": ["./node_modules/tesseract.js-core/*.wasm"],
+  },
   images: {
     remotePatterns: [
       {

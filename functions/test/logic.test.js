@@ -2,7 +2,12 @@ const assert = require("node:assert/strict");
 const { describe, it } = require("node:test");
 const { parseDaSheetInCode, slugifyCommodity, extractLatestDaPdfUrl } = require("../lib/da-parser");
 const { calculateDualMargins } = require("../lib/margin-math");
-const { evaluateOcrResult } = require("../lib/ocr-logic");
+const {
+  evaluateOcrResult,
+  isReceiptTimestampFresh,
+  isRecipientMatch,
+  normalizeRefNumber,
+} = require("../lib/ocr-logic");
 
 describe("DA Daily Price Index parser", () => {
   it("slugifies commodity names cleanly", () => {
@@ -58,20 +63,37 @@ describe("Dual-Margin costing math", () => {
   });
 });
 
-describe("Tiered OCR receipt verification", () => {
-  it("auto-approves exact high-confidence unique receipt", () => {
+describe("Tiered OCR receipt verification (6 gates)", () => {
+  it("normalizes reference numbers and matches recipient names", () => {
+    assert.equal(normalizeRefNumber(" gc 1234-5678 "), "GC12345678");
+    assert.equal(isRecipientMatch("SILANGAN FRESH", "Silangan Fresh • Ulam Hub"), true);
+    assert.equal(isRecipientMatch("RANDOM PERSON", "Silangan Fresh • Ulam Hub"), false);
+  });
+
+  it("checks receipt timestamp freshness", () => {
+    const now = "2026-12-25T12:00:00.000Z";
+    assert.equal(isReceiptTimestampFresh("2026-12-25T11:30:00.000Z", now), true);
+    assert.equal(isReceiptTimestampFresh("2026-12-23T08:00:00.000Z", now), false);
+  });
+
+  it("auto-approves exact high-confidence unique fresh receipt", () => {
     const res = evaluateOcrResult({
       expectedSubtotal: 360,
       extractedAmount: 360,
       confidence: 0.96,
-      refNumber: "GC-123456789",
+      refNumber: "GC-1234 56789",
       isDuplicateRef: false,
+      expectedRecipientName: "Silangan Fresh • Ulam Hub",
+      extractedRecipient: "SILANGAN FRESH",
+      receiptTimestampIso: "2026-12-25T11:45:00.000Z",
+      orderCreatedAtIso: "2026-12-25T12:00:00.000Z",
     });
     assert.equal(res.ocrStatus, "auto_approved");
     assert.equal(res.fulfillmentStatus, "paid_verified");
+    assert.equal(res.normalizedRef, "GC123456789");
   });
 
-  it("flags duplicate ref or amount mismatch for manual triage", () => {
+  it("flags duplicate ref, amount mismatch, wrong recipient, or stale receipt for manual triage", () => {
     const dup = evaluateOcrResult({
       expectedSubtotal: 360,
       extractedAmount: 360,
@@ -91,5 +113,29 @@ describe("Tiered OCR receipt verification", () => {
     });
     assert.equal(mismatch.ocrStatus, "manual_review");
     assert.equal(mismatch.reason, "amount_mismatch");
+
+    const wrongRecipient = evaluateOcrResult({
+      expectedSubtotal: 360,
+      extractedAmount: 360,
+      confidence: 0.97,
+      refNumber: "GC-777888",
+      isDuplicateRef: false,
+      expectedRecipientName: "Silangan Fresh • Ulam Hub",
+      extractedRecipient: "JUAN DELA CRUZ",
+    });
+    assert.equal(wrongRecipient.ocrStatus, "manual_review");
+    assert.equal(wrongRecipient.reason, "recipient_mismatch");
+
+    const stale = evaluateOcrResult({
+      expectedSubtotal: 360,
+      extractedAmount: 360,
+      confidence: 0.97,
+      refNumber: "GC-666555",
+      isDuplicateRef: false,
+      receiptTimestampIso: "2026-12-20T00:00:00.000Z",
+      orderCreatedAtIso: "2026-12-25T12:00:00.000Z",
+    });
+    assert.equal(stale.ocrStatus, "manual_review");
+    assert.equal(stale.reason, "stale_receipt_timestamp");
   });
 });

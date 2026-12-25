@@ -66,7 +66,7 @@ const SEED_BENCHMARKS_INIT: DaBenchmarksLatest = {
 
 export function AdminHubClient() {
   const { settings: liveSettings, menuItems: liveMenu } = useStorefrontData();
-  const { user } = useAuth();
+  const { user, role, loading: authLoading } = useAuth();
   const configured = isFirebaseConfigured();
 
   const [tab, setTab] = useState<AdminTab>("ocr");
@@ -131,34 +131,67 @@ export function AdminHubClient() {
   }, [liveSettings.businessName, liveSettings.cutoffTimePht]);
 
   useEffect(() => {
-    if (!configured || !user) return;
+    if (!configured || authLoading) return;
+    if (!user || role !== "admin") {
+      setOrders([]);
+      setStops([]);
+      setStaff([]);
+      return;
+    }
     const { db } = getFirebaseServices();
+    const onErr = (label: string) => (err: Error) => {
+      console.error(`[AdminHub] ${label} listener error:`, err.message);
+    };
     const unsubs = [
-      onSnapshot(collection(db, COLLECTIONS.ORDERS), (snap) => {
-        setOrders(snap.docs.map((d) => d.data() as Order));
-      }),
-      onSnapshot(collection(db, COLLECTIONS.DELIVERY_STOPS), (snap) => {
-        setStops(snap.docs.map((d) => d.data() as DeliveryStop));
-      }),
-      onSnapshot(collection(db, COLLECTIONS.INGREDIENTS), (snap) => {
-        if (!snap.empty) {
-          setIngredients(snap.docs.map((d) => d.data() as Ingredient));
-        }
-      }),
-      onSnapshot(collection(db, COLLECTIONS.MENU_COSTING), (snap) => {
-        if (!snap.empty) {
-          setCostings(snap.docs.map((d) => d.data() as MenuCosting));
-        }
-      }),
-      onSnapshot(doc(db, COLLECTIONS.DA_BENCHMARKS, DOC_IDS.DA_BENCHMARKS_LATEST), (snap) => {
-        if (snap.exists()) setBenchmarks(snap.data() as DaBenchmarksLatest);
-      }),
-      onSnapshot(collection(db, COLLECTIONS.USERS), (snap) => {
-        setStaff(snap.docs.map((d) => d.data() as UserProfile));
-      }),
+      onSnapshot(
+        collection(db, COLLECTIONS.ORDERS),
+        (snap) => {
+          setOrders(snap.docs.map((d) => d.data() as Order));
+        },
+        onErr("orders")
+      ),
+      onSnapshot(
+        collection(db, COLLECTIONS.DELIVERY_STOPS),
+        (snap) => {
+          setStops(snap.docs.map((d) => d.data() as DeliveryStop));
+        },
+        onErr("delivery_stops")
+      ),
+      onSnapshot(
+        collection(db, COLLECTIONS.INGREDIENTS),
+        (snap) => {
+          if (!snap.empty) {
+            setIngredients(snap.docs.map((d) => d.data() as Ingredient));
+          }
+        },
+        onErr("ingredients")
+      ),
+      onSnapshot(
+        collection(db, COLLECTIONS.MENU_COSTING),
+        (snap) => {
+          if (!snap.empty) {
+            setCostings(snap.docs.map((d) => d.data() as MenuCosting));
+          }
+        },
+        onErr("menu_costing")
+      ),
+      onSnapshot(
+        doc(db, COLLECTIONS.DA_BENCHMARKS, DOC_IDS.DA_BENCHMARKS_LATEST),
+        (snap) => {
+          if (snap.exists()) setBenchmarks(snap.data() as DaBenchmarksLatest);
+        },
+        onErr("da_benchmarks")
+      ),
+      onSnapshot(
+        collection(db, COLLECTIONS.USERS),
+        (snap) => {
+          setStaff(snap.docs.map((d) => d.data() as UserProfile));
+        },
+        onErr("users")
+      ),
     ];
     return () => unsubs.forEach((u) => u());
-  }, [configured, user]);
+  }, [configured, authLoading, user, role]);
 
   function notify(msg: string) {
     setToast(msg);
@@ -195,15 +228,19 @@ export function AdminHubClient() {
       return;
     }
 
-    const { db } = getFirebaseServices();
-    await updateDoc(doc(db, COLLECTIONS.ORDERS, order.id), {
-      fulfillmentStatus: "paid_verified",
-      "payment.ocrStatus": "approved",
-      "payment.verifiedBy": user.uid,
-      "payment.verifiedAt": serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    notify(`Approved ${order.id}.`);
+    try {
+      const { db } = getFirebaseServices();
+      await updateDoc(doc(db, COLLECTIONS.ORDERS, order.id), {
+        fulfillmentStatus: "paid_verified",
+        "payment.ocrStatus": "approved",
+        "payment.verifiedBy": user.uid,
+        "payment.verifiedAt": serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      notify(`Approved ${order.id}.`);
+    } catch (err) {
+      notify(`Failed to approve ${order.id}: ${err instanceof Error ? err.message : "error"}`);
+    }
   }
 
   async function handleRejectOrder(order: Order) {
@@ -227,38 +264,42 @@ export function AdminHubClient() {
       return;
     }
 
-    const { db } = getFirebaseServices();
-    const batch = writeBatch(db);
-    batch.update(doc(db, COLLECTIONS.ORDERS, order.id), {
-      fulfillmentStatus: "cancelled",
-      "payment.ocrStatus": "rejected",
-      "payment.rejectionReason": "Manual triage rejection",
-      updatedAt: serverTimestamp(),
-    });
-    // Release reserved slots back to menu_items
-    for (const item of order.items) {
-      const dish = dishMap[item.dishId];
-      if (!dish) continue;
-      if (item.mode === "rtc") {
-        batch.update(doc(db, COLLECTIONS.MENU_ITEMS, item.dishId), {
-          "modes.rtc.remainingPieceSlots": Math.min(
-            dish.modes.rtc.dailyPieceCap,
-            dish.modes.rtc.remainingPieceSlots + item.qty
-          ),
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        batch.update(doc(db, COLLECTIONS.MENU_ITEMS, item.dishId), {
-          "modes.rte.remainingPackSlots": Math.min(
-            dish.modes.rte.dailyPackCap,
-            dish.modes.rte.remainingPackSlots + item.qty
-          ),
-          updatedAt: serverTimestamp(),
-        });
+    try {
+      const { db } = getFirebaseServices();
+      const batch = writeBatch(db);
+      batch.update(doc(db, COLLECTIONS.ORDERS, order.id), {
+        fulfillmentStatus: "cancelled",
+        "payment.ocrStatus": "rejected",
+        "payment.rejectionReason": "Manual triage rejection",
+        updatedAt: serverTimestamp(),
+      });
+      // Release reserved slots back to menu_items
+      for (const item of order.items) {
+        const dish = dishMap[item.dishId];
+        if (!dish) continue;
+        if (item.mode === "rtc") {
+          batch.update(doc(db, COLLECTIONS.MENU_ITEMS, item.dishId), {
+            "modes.rtc.remainingPieceSlots": Math.min(
+              dish.modes.rtc.dailyPieceCap,
+              dish.modes.rtc.remainingPieceSlots + item.qty
+            ),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.update(doc(db, COLLECTIONS.MENU_ITEMS, item.dishId), {
+            "modes.rte.remainingPackSlots": Math.min(
+              dish.modes.rte.dailyPackCap,
+              dish.modes.rte.remainingPackSlots + item.qty
+            ),
+            updatedAt: serverTimestamp(),
+          });
+        }
       }
+      await batch.commit();
+      notify(`Rejected ${order.id} & released slots.`);
+    } catch (err) {
+      notify(`Failed to reject ${order.id}: ${err instanceof Error ? err.message : "error"}`);
     }
-    await batch.commit();
-    notify(`Rejected ${order.id} & released slots.`);
   }
 
   // 2. Smart Palengke Shopping List (aggregates paid_verified RTC orders minus exclusions)
@@ -345,34 +386,45 @@ export function AdminHubClient() {
       return;
     }
 
-    const { db } = getFirebaseServices();
-    const batch = writeBatch(db);
-    batch.update(doc(db, COLLECTIONS.ORDERS, order.id), {
-      fulfillmentStatus: "packed",
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, COLLECTIONS.DELIVERY_STOPS, order.id), {
-      ...stopDoc,
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-    notify(`Marked ${order.id} Packed & sent to Rider Portal.`);
+    try {
+      const { db } = getFirebaseServices();
+      const batch = writeBatch(db);
+      batch.update(doc(db, COLLECTIONS.ORDERS, order.id), {
+        fulfillmentStatus: "packed",
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, COLLECTIONS.DELIVERY_STOPS, order.id), {
+        ...stopDoc,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      notify(`Marked ${order.id} Packed & sent to Rider Portal.`);
+    } catch (err) {
+      notify(`Failed to mark ${order.id} packed: ${err instanceof Error ? err.message : "error"}`);
+    }
   }
 
   // 4. Inline Palengke Cost Update (recalculates Dual-Margin preview immediately)
   async function handleUpdateIngredientCost(ingredientId: string, nextCost: number) {
     if (Number.isNaN(nextCost) || nextCost < 0) return;
 
+    const prevIngredients = ingredients;
     setIngredients((prev) =>
       prev.map((i) => (i.id === ingredientId ? { ...i, merchantCostPerUnit: nextCost } : i))
     );
 
     if (configured && user) {
-      const { db } = getFirebaseServices();
-      await updateDoc(doc(db, COLLECTIONS.INGREDIENTS, ingredientId), {
-        merchantCostPerUnit: nextCost,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        const { db } = getFirebaseServices();
+        await updateDoc(doc(db, COLLECTIONS.INGREDIENTS, ingredientId), {
+          merchantCostPerUnit: nextCost,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        setIngredients(prevIngredients);
+        notify(`Failed to update cost: ${err instanceof Error ? err.message : "error"}`);
+        return;
+      }
     }
     notify(`Updated cost for ${ingredientId} to ${formatPhp(nextCost)}.`);
   }
@@ -383,6 +435,7 @@ export function AdminHubClient() {
     mode: "rtc" | "rte",
     nextStatus: DishModeStatus
   ) {
+    const prevMenu = menuItems;
     setMenuItems((prev) =>
       prev.map((d) =>
         d.id === dishId
@@ -397,27 +450,35 @@ export function AdminHubClient() {
       )
     );
     if (configured && user) {
-      const { db } = getFirebaseServices();
-      await updateDoc(doc(db, COLLECTIONS.MENU_ITEMS, dishId), {
-        [`modes.${mode}.status`]: nextStatus,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        const { db } = getFirebaseServices();
+        await updateDoc(doc(db, COLLECTIONS.MENU_ITEMS, dishId), {
+          [`modes.${mode}.status`]: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        setMenuItems(prevMenu);
+        notify(`Failed to update status: ${err instanceof Error ? err.message : "error"}`);
+        return;
+      }
     }
     notify(`Set ${dishId} (${mode.toUpperCase()}) to ${nextStatus}.`);
   }
 
   async function handleSaveStoreSettings() {
     if (configured && user) {
-      const { db } = getFirebaseServices();
-      await setDoc(
-        doc(db, COLLECTIONS.SETTINGS, DOC_IDS.STORE_SETTINGS),
-        {
+      try {
+        const { db } = getFirebaseServices();
+        await setDoc(doc(db, COLLECTIONS.SETTINGS, DOC_IDS.STORE_SETTINGS), {
+          ...liveSettings,
           businessName: businessNameDraft.trim() || liveSettings.businessName,
           cutoffTimePht: cutoffDraft.trim() || liveSettings.cutoffTimePht,
           updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
+        });
+      } catch (err) {
+        notify(`Failed to save settings: ${err instanceof Error ? err.message : "error"}`);
+        return;
+      }
     }
     notify("Store settings saved.");
   }
@@ -649,6 +710,26 @@ export function AdminHubClient() {
                         ? `${Math.round(order.payment.ocrConfidence * 100)}%`
                         : "—"}
                     </p>
+                    {(order.payment.ocrProvider || order.payment.ocrReason || order.payment.extractedRecipient) && (
+                      <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#525B56]">
+                        {order.payment.ocrProvider && (
+                          <span className="rounded bg-white px-1.5 py-0.5 border border-[#E7E2D9] text-[#1F2421]">
+                            Engine:{" "}
+                            {order.payment.ocrProvider === "gemini_flash_lite"
+                              ? "Gemini Flash-Lite"
+                              : order.payment.ocrProvider === "tesseract"
+                                ? "Tesseract.js (Free)"
+                                : "Manual"}
+                          </span>
+                        )}
+                        {order.payment.extractedRecipient && (
+                          <span>To: {order.payment.extractedRecipient}</span>
+                        )}
+                        {order.payment.ocrReason && (
+                          <span className="text-[#C24914]">({order.payment.ocrReason})</span>
+                        )}
+                      </p>
+                    )}
                     <p className="mt-1 text-[#525B56]">
                       {order.items.map((i) => `${i.qty}× ${i.mode.toUpperCase()} ${i.dishName}`).join(" • ")}
                     </p>

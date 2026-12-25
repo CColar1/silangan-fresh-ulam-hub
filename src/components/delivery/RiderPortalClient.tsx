@@ -52,7 +52,7 @@ const ISSUE_OPTIONS: Array<{ value: DeliveryIssueReason; label: string }> = [
 
 export function RiderPortalClient() {
   const { settings } = useStorefrontData();
-  const { user, role } = useAuth();
+  const { user, role, loading: authLoading } = useAuth();
   const configured = isFirebaseConfigured();
 
   const activeDeliveryDate = useMemo(
@@ -83,30 +83,81 @@ export function RiderPortalClient() {
   const [feedback, setFeedback] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!configured || !user) return;
+    if (!configured || authLoading) return;
+    if (!user || (role !== "admin" && role !== "rider")) {
+      setStops([]);
+      return;
+    }
     const { db } = getFirebaseServices();
     const stopsCol = collection(db, COLLECTIONS.DELIVERY_STOPS);
-    const q =
-      role === "admin"
-        ? query(stopsCol, where("deliveryDate", "==", activeDeliveryDate))
-        : query(
-            stopsCol,
-            where("deliveryDate", "==", activeDeliveryDate),
-            where("riderId", "in", ["", user.uid])
-          );
 
-    const unsub = onSnapshot(
-      q,
+    if (role === "admin") {
+      const q = query(stopsCol, where("deliveryDate", "==", activeDeliveryDate));
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          setStops(snap.docs.map((d) => d.data() as DeliveryStop));
+        },
+        (err) => {
+          console.error("[RiderPortal] admin stops listener error:", err.message);
+          setStops([]);
+        }
+      );
+      return () => unsub();
+    }
+
+    let unclaimedPacked: DeliveryStop[] = [];
+    let assignedStops: DeliveryStop[] = [];
+    const mergeStops = () => {
+      const byId = new Map<string, DeliveryStop>();
+      for (const s of unclaimedPacked) byId.set(s.orderId, s);
+      for (const s of assignedStops) byId.set(s.orderId, s);
+      setStops([...byId.values()]);
+    };
+
+    const unclaimedQuery = query(
+      stopsCol,
+      where("deliveryDate", "==", activeDeliveryDate),
+      where("riderId", "==", ""),
+      where("fulfillmentStatus", "==", "packed")
+    );
+    const assignedQuery = query(
+      stopsCol,
+      where("deliveryDate", "==", activeDeliveryDate),
+      where("riderId", "==", user.uid)
+    );
+
+    const unsubUnclaimed = onSnapshot(
+      unclaimedQuery,
       (snap) => {
-        setStops(snap.docs.map((d) => d.data() as DeliveryStop));
+        unclaimedPacked = snap.docs.map((d) => d.data() as DeliveryStop);
+        mergeStops();
       },
-      () => {
-        setStops([]);
+      (err) => {
+        console.error("[RiderPortal] unclaimed stops listener error:", err.message);
+        unclaimedPacked = [];
+        mergeStops();
       }
     );
 
-    return () => unsub();
-  }, [configured, user, role, activeDeliveryDate]);
+    const unsubAssigned = onSnapshot(
+      assignedQuery,
+      (snap) => {
+        assignedStops = snap.docs.map((d) => d.data() as DeliveryStop);
+        mergeStops();
+      },
+      (err) => {
+        console.error("[RiderPortal] assigned stops listener error:", err.message);
+        assignedStops = [];
+        mergeStops();
+      }
+    );
+
+    return () => {
+      unsubUnclaimed();
+      unsubAssigned();
+    };
+  }, [configured, authLoading, user, role, activeDeliveryDate]);
 
   const waveStops = useMemo(
     () => stops.filter((s) => s.zone === zone),
@@ -244,7 +295,6 @@ export function RiderPortalClient() {
 
       await updateDoc(doc(db, COLLECTIONS.DELIVERY_STOPS, targetOrderId), {
         fulfillmentStatus: "delivered",
-        riderId: user.uid,
         deliveredAt: serverTimestamp(),
         podPhotoUrl: podUrl,
         updatedAt: serverTimestamp(),
@@ -284,7 +334,6 @@ export function RiderPortalClient() {
         const { db } = getFirebaseServices();
         await updateDoc(doc(db, COLLECTIONS.DELIVERY_STOPS, issueStop.orderId), {
           fulfillmentStatus: "issue",
-          riderId: user.uid,
           issueReason,
           issueNote: issueNote.trim(),
           updatedAt: serverTimestamp(),
@@ -621,6 +670,10 @@ export function RiderPortalClient() {
                             className="h-10 w-10 rounded-lg border border-[#0F8A5F]/30 object-cover"
                           />
                         )}
+                      </div>
+                    ) : stop.fulfillmentStatus === "packed" ? (
+                      <div className="rounded-xl border-2 border-[#0F8A5F]/30 bg-[#E8F6F0]/60 px-3 py-2.5 text-center text-xs font-extrabold text-[#0F8A5F]">
+                        Packed at Hub — tap Start Wave Dispatch above before drop-off
                       </div>
                     ) : (
                       <div className="space-y-2">

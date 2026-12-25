@@ -85,8 +85,8 @@ service cloud.firestore {
 
     function isBootstrappedOwner() {
       return isAuthenticated()
-        && request.auth.token.email == 'colarchrslie@gmail.com'
-        && request.auth.token.email_verified == true;
+        && request.auth.token.get('email', '') == 'colarchrslie@gmail.com'
+        && request.auth.token.get('email_verified', false) == true;
     }
 
     function hasActiveUserRole(expectedRole) {
@@ -119,6 +119,12 @@ service cloud.firestore {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
 
+    function hasPrefix(str, prefix) {
+      return str is string
+        && str.size() > prefix.size()
+        && str[0:prefix.size()] == prefix;
+    }
+
     function isValidEmail(email) {
       return email is string
         && email.size() <= 320
@@ -129,15 +135,36 @@ service cloud.firestore {
       return val is string
         && val.size() <= 2048
         && (val == ''
-          || val.matches("^https://.*")
-          || val.matches("^/.*"));
+          || val.matches('^https://[a-zA-Z0-9.:-]+(/.*)?$')
+          || val.matches('^/[a-zA-Z0-9._-].*'));
     }
 
     function isValidHttpsUrl(val) {
       return val is string
         && val.size() > 0
         && val.size() <= 2048
-        && val.matches("^https://.*");
+        && val.matches('^https://[a-zA-Z0-9.:-]+(/.*)?$');
+    }
+
+    function isValidReceiptStorageUrl(url, orderId) {
+      return url is string
+        && url.size() <= 2048
+        && hasPrefix(
+          url,
+          'https://firebasestorage.googleapis.com/v0/b/fresh-tracker-b3zd3.firebasestorage.app/o/receipts%2F' + orderId + '%2F'
+        )
+        && url[('https://firebasestorage.googleapis.com/v0/b/fresh-tracker-b3zd3.firebasestorage.app/o/receipts%2F' + orderId + '%2F').size():url.size()].matches('^[^/?#]+[?]alt=media(&[a-zA-Z0-9_=&%-]+)?$')
+        && !url[('https://firebasestorage.googleapis.com/v0/b/fresh-tracker-b3zd3.firebasestorage.app/o/receipts%2F' + orderId + '%2F').size():url.size()].matches('.*(%2[fF]|%5[cC]|[.][.]).*');
+    }
+
+    function isValidPodStorageUrl(url, deliveryDate, orderId) {
+      return url is string
+        && url.size() <= 2048
+        && hasPrefix(
+          url,
+          'https://firebasestorage.googleapis.com/v0/b/fresh-tracker-b3zd3.firebasestorage.app/o/pod%2F' + deliveryDate + '%2F' + orderId + '.jpg?'
+        )
+        && url[('https://firebasestorage.googleapis.com/v0/b/fresh-tracker-b3zd3.firebasestorage.app/o/pod%2F' + deliveryDate + '%2F' + orderId + '.jpg?').size():url.size()].matches('^alt=media(&[a-zA-Z0-9_=&%-]+)?$');
     }
 
     function isValidYmdDate(val) {
@@ -348,14 +375,21 @@ service cloud.firestore {
         && p.keys().hasAll(['method', 'receiptUrl', 'ocrStatus', 'ocrConfidence', 'refNumber', 'extractedAmount'])
         && p.keys().hasOnly([
           'method', 'receiptUrl', 'ocrStatus', 'ocrConfidence', 'refNumber',
-          'extractedAmount', 'verifiedBy', 'verifiedAt', 'rejectionReason'
+          'refNumberNormalized', 'extractedAmount', 'extractedRecipient',
+          'receiptTimestamp', 'ocrProvider', 'ocrReason',
+          'verifiedBy', 'verifiedAt', 'rejectionReason'
         ])
         && p.method == 'qrph'
         && isValidUrlOrRelativePath(p.receiptUrl)
         && p.ocrStatus in ['pending', 'auto_approved', 'manual_review', 'approved', 'rejected']
         && (p.ocrConfidence == null || (p.ocrConfidence is number && p.ocrConfidence >= 0 && p.ocrConfidence <= 1))
         && (p.refNumber == null || (p.refNumber is string && p.refNumber.size() <= 100))
+        && (!('refNumberNormalized' in p) || p.refNumberNormalized == null || (p.refNumberNormalized is string && p.refNumberNormalized.size() <= 100))
         && (p.extractedAmount == null || (p.extractedAmount is number && p.extractedAmount >= 0 && p.extractedAmount <= 500000))
+        && (!('extractedRecipient' in p) || p.extractedRecipient == null || (p.extractedRecipient is string && p.extractedRecipient.size() <= 120))
+        && (!('receiptTimestamp' in p) || p.receiptTimestamp == null || (p.receiptTimestamp is string && p.receiptTimestamp.size() <= 60))
+        && (!('ocrProvider' in p) || p.ocrProvider in ['tesseract', 'gemini_flash_lite', 'manual'])
+        && (!('ocrReason' in p) || p.ocrReason == null || (p.ocrReason is string && p.ocrReason.size() <= 100))
         && isOptionalString(p, 'verifiedBy', 128)
         && (!('verifiedAt' in p) || p.verifiedAt is timestamp)
         && isOptionalString(p, 'rejectionReason', 300);
@@ -367,7 +401,7 @@ service cloud.firestore {
         && isOptionalString(d, 'riderId', 128)
         && (!('dispatchedAt' in d) || d.dispatchedAt is timestamp)
         && (!('deliveredAt' in d) || d.deliveredAt is timestamp)
-        && (!('podPhotoUrl' in d) || isValidUrlOrRelativePath(d.podPhotoUrl))
+        && (!('podPhotoUrl' in d) || isValidHttpsUrl(d.podPhotoUrl))
         && (!('issueReason' in d) || d.issueReason in ['customer_unreachable', 'gate_locked_guard_hold', 'wrong_pin', 'other'])
         && isOptionalString(d, 'issueNote', 300);
     }
@@ -408,6 +442,11 @@ service cloud.firestore {
         && p.ocrConfidence == null
         && p.refNumber == null
         && p.extractedAmount == null
+        && !('refNumberNormalized' in p)
+        && !('extractedRecipient' in p)
+        && !('receiptTimestamp' in p)
+        && !('ocrProvider' in p)
+        && !('ocrReason' in p)
         && !('verifiedBy' in p)
         && !('verifiedAt' in p)
         && !('rejectionReason' in p);
@@ -454,10 +493,12 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidRiderTransition(oldData, newData) {
+    function isValidRiderTransition(oldData, newData, orderId) {
       return (
         oldData.fulfillmentStatus == 'packed'
         && newData.fulfillmentStatus == 'out_for_delivery'
+        && (oldData.riderId == '' || oldData.riderId == request.auth.uid)
+        && newData.riderId == request.auth.uid
         && newData.diff(oldData).affectedKeys().hasOnly([
           'fulfillmentStatus', 'riderId', 'dispatchedAt', 'updatedAt'
         ])
@@ -467,19 +508,23 @@ service cloud.firestore {
       ) || (
         (oldData.fulfillmentStatus == 'out_for_delivery' || oldData.fulfillmentStatus == 'issue')
         && newData.fulfillmentStatus == 'delivered'
+        && oldData.riderId == request.auth.uid
+        && newData.riderId == request.auth.uid
         && newData.diff(oldData).affectedKeys().hasOnly([
-          'fulfillmentStatus', 'riderId', 'deliveredAt', 'podPhotoUrl', 'updatedAt'
+          'fulfillmentStatus', 'deliveredAt', 'podPhotoUrl', 'updatedAt'
         ])
         && 'deliveredAt' in newData
         && newData.deliveredAt == request.time
         && newData.updatedAt == request.time
         && 'podPhotoUrl' in newData
-        && isValidHttpsUrl(newData.podPhotoUrl)
+        && isValidPodStorageUrl(newData.podPhotoUrl, oldData.deliveryDate, orderId)
       ) || (
         oldData.fulfillmentStatus == 'out_for_delivery'
         && newData.fulfillmentStatus == 'issue'
+        && oldData.riderId == request.auth.uid
+        && newData.riderId == request.auth.uid
         && newData.diff(oldData).affectedKeys().hasOnly([
-          'fulfillmentStatus', 'riderId', 'issueReason', 'issueNote', 'updatedAt'
+          'fulfillmentStatus', 'issueReason', 'issueNote', 'updatedAt'
         ])
         && 'issueReason' in newData
         && newData.issueReason in ['customer_unreachable', 'gate_locked_guard_hold', 'wrong_pin', 'other']
@@ -490,7 +535,7 @@ service cloud.firestore {
     function isValidWaitlistEntry(data) {
       return data.keys().hasAll(['id', 'customerUid', 'dishId', 'dishName', 'phone', 'name', 'createdAt'])
         && data.keys().hasOnly(['id', 'customerUid', 'dishId', 'dishName', 'phone', 'name', 'createdAt'])
-        && isNonEmptyString(data.id, 100)
+        && isNonEmptyString(data.id, 229)
         && isNonEmptyString(data.customerUid, 128)
         && isNonEmptyString(data.dishId, 100)
         && isNonEmptyString(data.dishName, 120)
@@ -524,6 +569,10 @@ service cloud.firestore {
             && request.resource.data.role == 'customer'
             && request.resource.data.active == true
             && !('assignedZones' in request.resource.data)
+            && (!('email' in request.resource.data) || (
+              request.auth.token.get('email_verified', false) == true
+              && request.resource.data.email == request.auth.token.get('email', '')
+            ))
             && request.resource.data.createdAt == request.time
             && request.resource.data.updatedAt == request.time
           )
@@ -531,14 +580,22 @@ service cloud.firestore {
       allow update: if isValidUser(request.resource.data)
         && areImmutableFieldsUnchanged(['uid', 'createdAt'])
         && (
+          resource.data.get('email', '') != 'colarchrslie@gmail.com'
+          || isBootstrappedOwner()
+        )
+        && (
           isAdmin()
           || (
             isOwner(userId)
-            && areImmutableFieldsUnchanged(['role', 'active', 'assignedZones'])
+            && areImmutableFieldsUnchanged(['role', 'active', 'assignedZones', 'email'])
             && request.resource.data.updatedAt == request.time
           )
         );
-      allow delete: if isAdmin();
+      allow delete: if isAdmin()
+        && (
+          resource.data.get('email', '') != 'colarchrslie@gmail.com'
+          || isBootstrappedOwner()
+        );
     }
 
     match /da_benchmarks/{docId} {
@@ -604,9 +661,11 @@ service cloud.firestore {
             ])
             && (
               (
-                resource.data.payment.ocrStatus in ['pending', 'rejected']
+                resource.data.payment.ocrStatus == 'pending'
+                && resource.data.payment.receiptUrl == ''
                 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['payment', 'updatedAt'])
                 && isUnverifiedCustomerPayment(request.resource.data.payment)
+                && isValidReceiptStorageUrl(request.resource.data.payment.receiptUrl, orderId)
                 && request.resource.data.fulfillmentStatus == 'pending_payment'
               )
               || (
@@ -642,12 +701,7 @@ service cloud.firestore {
           isAdmin()
           || (
             isActiveRiderOnly()
-            && (
-              resource.data.riderId == ''
-              || resource.data.riderId == request.auth.uid
-            )
-            && request.resource.data.riderId == request.auth.uid
-            && isValidRiderTransition(resource.data, request.resource.data)
+            && isValidRiderTransition(resource.data, request.resource.data, orderId)
           )
         );
 
@@ -659,7 +713,7 @@ service cloud.firestore {
         || (
           isAuthenticated()
           && (
-            (resource == null && entryId.matches('^' + request.auth.uid + '_.*'))
+            (resource == null && hasPrefix(entryId, request.auth.uid + '_'))
             || (resource != null && resource.data.customerUid == request.auth.uid)
           )
         );
@@ -668,9 +722,11 @@ service cloud.firestore {
       allow create: if isAuthenticated()
         && isValidWaitlistEntry(request.resource.data)
         && request.resource.data.id == entryId
+        && entryId == request.auth.uid + '_' + request.resource.data.dishId
         && request.resource.data.customerUid == request.auth.uid
         && request.resource.data.createdAt == request.time
-        && exists(/databases/$(database)/documents/menu_items/$(request.resource.data.dishId));
+        && exists(/databases/$(database)/documents/menu_items/$(request.resource.data.dishId))
+        && request.resource.data.dishName == get(/databases/$(database)/documents/menu_items/$(request.resource.data.dishId)).data.name;
       allow update: if false;
       allow delete: if isAdmin()
         || (isAuthenticated() && resource.data.customerUid == request.auth.uid);
