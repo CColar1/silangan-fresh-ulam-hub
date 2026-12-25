@@ -30,15 +30,42 @@ interface CreateOrderBody {
   customer: {
     name: string;
     phone: string;
-    houseAddress: string;
-    subdivision: string;
+    houseAddress?: string;
+    subdivision?: string;
     landmarkNotes?: string;
+    location?: {
+      lat?: unknown;
+      lng?: unknown;
+      accuracyMeters?: unknown;
+    };
   };
   items: CreateOrderLineInput[];
 }
 
 function roundMoney(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+/**
+ * Barangay Silangan East/West split runs roughly along Langka St. (~121.1345° E).
+ * Used only when the customer shares GPS without explicitly picking a subdivision.
+ */
+function inferZoneFromCoordinates(
+  settings: StoreSettings,
+  lng: number
+): { zone: DeliveryZoneId; deliveryWindow: string; label: string } {
+  if (lng >= 121.1345) {
+    return {
+      zone: "east",
+      deliveryWindow: settings.deliveryZones.east.window,
+      label: "GPS Pin — Silangan East",
+    };
+  }
+  return {
+    zone: "west",
+    deliveryWindow: settings.deliveryZones.west.window,
+    label: "GPS Pin — Silangan West",
+  };
 }
 
 function resolveZoneForSubdivision(
@@ -122,9 +149,43 @@ export async function POST(request: Request) {
 
     const customerName = String(body?.customer?.name ?? "").trim();
     const customerPhone = String(body?.customer?.phone ?? "").trim();
-    const houseAddress = String(body?.customer?.houseAddress ?? "").trim();
-    const subdivision = String(body?.customer?.subdivision ?? "").trim();
+    const rawHouseAddress = String(body?.customer?.houseAddress ?? "").trim();
+    const rawSubdivision = String(body?.customer?.subdivision ?? "").trim();
     const landmarkNotes = String(body?.customer?.landmarkNotes ?? "").trim().slice(0, 300);
+
+    let customerLocation: { lat: number; lng: number; accuracyMeters?: number } | undefined;
+    if (body?.customer?.location && typeof body.customer.location === "object") {
+      const lat = Number(body.customer.location.lat);
+      const lng = Number(body.customer.location.lng);
+      const rawAcc = body.customer.location.accuracyMeters;
+      const accuracyMeters =
+        rawAcc !== undefined && rawAcc !== null ? Number(rawAcc) : undefined;
+      if (
+        Number.isFinite(lat) &&
+        Number.isFinite(lng) &&
+        lat >= -90 &&
+        lat <= 90 &&
+        lng >= -180 &&
+        lng <= 180
+      ) {
+        customerLocation = {
+          lat: Math.round(lat * 1_000_000) / 1_000_000,
+          lng: Math.round(lng * 1_000_000) / 1_000_000,
+          ...(accuracyMeters !== undefined &&
+          Number.isFinite(accuracyMeters) &&
+          accuracyMeters >= 0 &&
+          accuracyMeters <= 50_000
+            ? { accuracyMeters: Math.round(accuracyMeters) }
+            : {}),
+        };
+      }
+    }
+
+    const houseAddress =
+      rawHouseAddress ||
+      (customerLocation
+        ? `GPS Pin: ${customerLocation.lat.toFixed(5)}, ${customerLocation.lng.toFixed(5)}`
+        : "");
 
     if (
       !customerName ||
@@ -133,11 +194,14 @@ export async function POST(request: Request) {
       customerPhone.length > 30 ||
       !houseAddress ||
       houseAddress.length > 200 ||
-      !subdivision ||
-      subdivision.length > 120
+      (!rawSubdivision && !customerLocation) ||
+      rawSubdivision.length > 120
     ) {
       return jsonNoStore(
-        { error: "Please provide valid name, mobile number, house address, and subdivision." },
+        {
+          error:
+            "Please provide your name, mobile number, and either share your GPS location or enter your Barangay Silangan address.",
+        },
         400
       );
     }
@@ -159,7 +223,17 @@ export async function POST(request: Request) {
       }
       const settings = settingsSnap.data() as StoreSettings;
 
-      const resolvedZone = resolveZoneForSubdivision(settings, subdivision);
+      let resolvedZone = rawSubdivision
+        ? resolveZoneForSubdivision(settings, rawSubdivision)
+        : null;
+      let subdivision = rawSubdivision;
+
+      if (!resolvedZone && customerLocation) {
+        const inferred = inferZoneFromCoordinates(settings, customerLocation.lng);
+        resolvedZone = { zone: inferred.zone, deliveryWindow: inferred.deliveryWindow };
+        subdivision = rawSubdivision || inferred.label;
+      }
+
       if (!resolvedZone) {
         throw new Error("INVALID_SUBDIVISION");
       }
@@ -293,6 +367,7 @@ export async function POST(request: Request) {
           houseAddress,
           subdivision,
           landmarkNotes,
+          ...(customerLocation ? { location: customerLocation } : {}),
         },
         zone: resolvedZone.zone,
         deliveryWindow: resolvedZone.deliveryWindow,

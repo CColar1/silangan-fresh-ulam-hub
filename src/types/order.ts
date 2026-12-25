@@ -25,12 +25,19 @@ export type DeliveryIssueReason =
   | "wrong_pin"
   | "other";
 
+export interface CustomerLocationPin {
+  lat: number;
+  lng: number;
+  accuracyMeters?: number;
+}
+
 export interface OrderCustomer {
   name: string;
   phone: string;
   houseAddress: string;
   subdivision: string;
   landmarkNotes: string;
+  location?: CustomerLocationPin;
 }
 
 export interface OrderItem {
@@ -122,6 +129,7 @@ export interface DeliveryStop {
   houseAddress: string;
   subdivision: string;
   landmarkNotes: string;
+  location?: CustomerLocationPin;
   /** Always true once packed; confirms QR Ph paid so rider handles zero cash */
   paymentVerified: true;
   itemsSummary: DeliveryStopItemSummary[];

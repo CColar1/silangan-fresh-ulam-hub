@@ -364,6 +364,7 @@ export function AdminHubClient() {
       houseAddress: order.customer.houseAddress,
       subdivision: order.customer.subdivision,
       landmarkNotes: order.customer.landmarkNotes,
+      ...(order.customer.location ? { location: order.customer.location } : {}),
       paymentVerified: true,
       itemsSummary,
       totalRtcPouches,

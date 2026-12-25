@@ -21,13 +21,17 @@ import { doc, serverTimestamp, updateDoc } from "firebase/firestore";
 import { getDownloadURL, ref, uploadBytesResumable } from "firebase/storage";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useCart } from "@/components/cart/CartProvider";
+import {
+  inferSilanganWaveFromLocation,
+  ShareLocationField,
+} from "@/components/checkout/ShareLocationField";
 import { CutoffCountdownBanner } from "@/components/storefront/CutoffCountdownBanner";
 import { useStorefrontData } from "@/hooks/useStorefrontData";
 import { getFirebaseServices } from "@/lib/firebase/client";
 import { COLLECTIONS, STORAGE_PATHS } from "@/lib/firebase/collections";
 import { formatPhp } from "@/lib/pricing";
 import { getActiveCutoffSchedule } from "@/lib/time";
-import type { DeliveryZoneId } from "@/types";
+import type { CustomerLocationPin, DeliveryZoneId } from "@/types";
 
 interface CreatedOrderReceipt {
   orderId: string;
@@ -55,8 +59,10 @@ export function CheckoutClient() {
 
   const [name, setName] = useState(profile?.name ?? user?.displayName ?? "");
   const [phone, setPhone] = useState(profile?.phone ?? "");
+  const [location, setLocation] = useState<CustomerLocationPin | null>(null);
   const [houseAddress, setHouseAddress] = useState("");
   const [subdivision, setSubdivision] = useState("");
+  const [showManualAddress, setShowManualAddress] = useState(false);
   const [landmarkNotes, setLandmarkNotes] = useState("");
 
   const [copiedAmount, setCopiedAmount] = useState(false);
@@ -68,32 +74,36 @@ export function CheckoutClient() {
   const [createdOrder, setCreatedOrder] = useState<CreatedOrderReceipt | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Zero-Maps-API automatic Barangay Silangan wave assignment
+  // Automatic Barangay Silangan wave assignment (subdivision or shared GPS pin)
   const assignedZone = useMemo<{
     id: DeliveryZoneId;
     label: string;
     window: string;
     description: string;
   } | null>(() => {
-    if (!subdivision) return null;
-    if (settings.deliveryZones.east.subdivisions.includes(subdivision)) {
-      return {
-        id: "east",
-        label: settings.deliveryZones.east.label,
-        window: settings.deliveryZones.east.window,
-        description: settings.deliveryZones.east.description,
-      };
+    if (subdivision) {
+      if (settings.deliveryZones.east.subdivisions.includes(subdivision)) {
+        return {
+          id: "east",
+          label: settings.deliveryZones.east.label,
+          window: settings.deliveryZones.east.window,
+          description: settings.deliveryZones.east.description,
+        };
+      }
+      if (settings.deliveryZones.west.subdivisions.includes(subdivision)) {
+        return {
+          id: "west",
+          label: settings.deliveryZones.west.label,
+          window: settings.deliveryZones.west.window,
+          description: settings.deliveryZones.west.description,
+        };
+      }
     }
-    if (settings.deliveryZones.west.subdivisions.includes(subdivision)) {
-      return {
-        id: "west",
-        label: settings.deliveryZones.west.label,
-        window: settings.deliveryZones.west.window,
-        description: settings.deliveryZones.west.description,
-      };
+    if (location) {
+      return inferSilanganWaveFromLocation(settings, location);
     }
     return null;
-  }, [settings.deliveryZones, subdivision]);
+  }, [settings, subdivision, location]);
 
   async function handleCopyAmount(amountToCopy: number) {
     try {
@@ -138,8 +148,11 @@ export function CheckoutClient() {
       setError("Your basket is empty.");
       return;
     }
-    if (!name.trim() || !phone.trim() || !houseAddress.trim() || !assignedZone) {
-      setError("Please fill in your name, mobile number, house address, and Barangay Silangan subdivision.");
+    const hasLocationOrAddress = Boolean(location) || (Boolean(houseAddress.trim()) && Boolean(subdivision));
+    if (!name.trim() || !phone.trim() || !hasLocationOrAddress || !assignedZone) {
+      setError(
+        "Please enter your name, mobile number, and share your GPS location (or enter your Barangay Silangan address)."
+      );
       return;
     }
     if (!receiptFile) {
@@ -190,6 +203,7 @@ export function CheckoutClient() {
             houseAddress: houseAddress.trim(),
             subdivision,
             landmarkNotes: landmarkNotes.trim(),
+            ...(location ? { location } : {}),
           },
           items: items.map((item) => ({
             dishId: item.dishId,
@@ -532,36 +546,24 @@ export function CheckoutClient() {
               </div>
             </div>
 
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[#1F2421]">
-                Subdivision / Street (Auto-Assigns Wave)
-              </label>
-              <select
-                required
-                value={subdivision}
-                onChange={(e) => setSubdivision(e.target.value)}
-                className="w-full rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3.5 py-2.5 text-sm outline-none focus:border-[#0F8A5F]"
+            <div className="space-y-2">
+              <ShareLocationField
+                location={location}
+                onChange={setLocation}
+                onFallbackToManual={() => setShowManualAddress(true)}
+              />
+
+              <button
+                type="button"
+                onClick={() => setShowManualAddress((prev) => !prev)}
+                className="w-full text-center text-xs font-bold text-[#525B56] underline underline-offset-2 hover:text-[#0F8A5F]"
               >
-                <option value="">Select your Barangay Silangan street / subdivision…</option>
-                <optgroup
-                  label={`${settings.deliveryZones.east.label} (${settings.deliveryZones.east.window})`}
-                >
-                  {settings.deliveryZones.east.subdivisions.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </optgroup>
-                <optgroup
-                  label={`${settings.deliveryZones.west.label} (${settings.deliveryZones.west.window})`}
-                >
-                  {settings.deliveryZones.west.subdivisions.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </optgroup>
-              </select>
+                {showManualAddress
+                  ? "Hide manual address fields"
+                  : location
+                    ? "Add subdivision or house no. (optional)"
+                    : "Or enter Barangay Silangan address manually"}
+              </button>
             </div>
 
             {assignedZone && (
@@ -579,20 +581,56 @@ export function CheckoutClient() {
               </div>
             )}
 
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[#1F2421]">
-                House / Block / Lot No.
-              </label>
-              <input
-                type="text"
-                required
-                maxLength={200}
-                value={houseAddress}
-                onChange={(e) => setHouseAddress(e.target.value)}
-                placeholder="Blk 4 Lot 12, Sampaguita St."
-                className="w-full rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3.5 py-2.5 text-sm outline-none focus:border-[#0F8A5F]"
-              />
-            </div>
+            {showManualAddress && (
+              <div className="space-y-3 rounded-xl border border-[#E7E2D9] bg-[#FAF8F5]/70 p-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#1F2421]">
+                    Subdivision / Street {location ? "(Optional override)" : "(Auto-Assigns Wave)"}
+                  </label>
+                  <select
+                    required={!location}
+                    value={subdivision}
+                    onChange={(e) => setSubdivision(e.target.value)}
+                    className="w-full rounded-xl border border-[#E7E2D9] bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#0F8A5F]"
+                  >
+                    <option value="">Select your Barangay Silangan street / subdivision…</option>
+                    <optgroup
+                      label={`${settings.deliveryZones.east.label} (${settings.deliveryZones.east.window})`}
+                    >
+                      {settings.deliveryZones.east.subdivisions.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup
+                      label={`${settings.deliveryZones.west.label} (${settings.deliveryZones.west.window})`}
+                    >
+                      {settings.deliveryZones.west.subdivisions.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#1F2421]">
+                    House / Block / Lot No. {location ? "(Optional)" : ""}
+                  </label>
+                  <input
+                    type="text"
+                    required={!location}
+                    maxLength={200}
+                    value={houseAddress}
+                    onChange={(e) => setHouseAddress(e.target.value)}
+                    placeholder="Blk 4 Lot 12, Sampaguita St."
+                    className="w-full rounded-xl border border-[#E7E2D9] bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#0F8A5F]"
+                  />
+                </div>
+              </div>
+            )}
 
             <div>
               <label className="mb-1 block text-xs font-semibold text-[#1F2421]">

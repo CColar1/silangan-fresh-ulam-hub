@@ -563,7 +563,8 @@ export function RiderPortalClient() {
                 const maps = buildMapsNavigateUrl(
                   stop.houseAddress,
                   stop.subdivision,
-                  settings.barangay
+                  settings.barangay,
+                  stop.location
                 );
                 const smsHref = buildRiderSmsHref(stop.customerPhone, settings.businessName);
                 const isDone = stop.fulfillmentStatus === "delivered";

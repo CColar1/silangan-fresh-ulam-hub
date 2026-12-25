@@ -54,8 +54,16 @@ export async function compressPodImage(
 export function buildMapsNavigateUrl(
   houseAddress: string,
   subdivision: string,
-  barangay = "Barangay Silangan, San Mateo, Rizal"
+  barangay = "Barangay Silangan, San Mateo, Rizal",
+  location?: { lat: number; lng: number }
 ): { googleMaps: string; waze: string } {
+  if (location && Number.isFinite(location.lat) && Number.isFinite(location.lng)) {
+    const coords = `${location.lat},${location.lng}`;
+    return {
+      googleMaps: `https://www.google.com/maps/dir/?api=1&destination=${coords}`,
+      waze: `https://waze.com/ul?ll=${coords}&navigate=yes`,
+    };
+  }
   const query = encodeURIComponent(`${houseAddress}, ${subdivision}, ${barangay}`);
   return {
     googleMaps: `https://www.google.com/maps/search/?api=1&query=${query}`,

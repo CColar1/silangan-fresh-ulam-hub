@@ -13,7 +13,7 @@ const SECURITY_HEADERS = [
   { key: "X-Frame-Options", value: "DENY" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   { key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" },
-  { key: "Permissions-Policy", value: "geolocation=(), microphone=(), camera=(self)" },
+  { key: "Permissions-Policy", value: "geolocation=(self), microphone=(), camera=(self)" },
 ];
 
 const nextConfig: NextConfig = {
