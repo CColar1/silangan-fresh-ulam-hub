@@ -1,26 +1,28 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, CheckCircle2, ShoppingBag, Sparkles } from "lucide-react";
 import type { ActionEvent } from "@openuidev/react-lang";
 import {
   AgentInterface,
-  fetchLLM,
-  openAIAdapter,
-  openAIMessageFormat,
+  useThread,
+  useThreadList,
   type ConversationStarterProps,
 } from "@openuidev/react-ui";
 import { useCart } from "@/components/cart/CartProvider";
 import { useStorefrontData } from "@/hooks/useStorefrontData";
+import {
+  createPersistentAssistantLLM,
+  getLastActiveThreadId,
+  localAssistantStorage,
+  saveThreadMessages,
+  setLastActiveThreadId,
+} from "@/lib/assistant/local-storage";
 import { library } from "@/lib/openui";
 import { computeRtcUnitPricing, formatPhp } from "@/lib/pricing";
 
-const llm = fetchLLM({
-  url: "/api/assistant/chat",
-  streamAdapter: openAIAdapter(),
-  messageFormat: openAIMessageFormat,
-});
+const llm = createPersistentAssistantLLM();
 
 const STARTERS: ConversationStarterProps[] = [
   {
@@ -44,6 +46,48 @@ const STARTERS: ConversationStarterProps[] = [
       "Show all dishes currently on today's Silangan Fresh menu with remaining daily slots and maximum pantry exclusion savings.",
   },
 ];
+
+/**
+ * Restores the customer's most recent active chat thread when navigating back
+ * from the storefront or checkout, and keeps thread messages synced locally.
+ */
+function ThreadPersistenceSync() {
+  const { threads, isLoadingThreads, selectedThreadId, selectThread } = useThreadList();
+  const { messages, isRunning } = useThread();
+  const hasRestoredRef = useRef(false);
+  const prevSelectedIdRef = useRef<string | null>(null);
+
+  // Restore last active thread once after threads load on mount
+  useEffect(() => {
+    if (hasRestoredRef.current || isLoadingThreads) return;
+    hasRestoredRef.current = true;
+    if (selectedThreadId || threads.length === 0) return;
+
+    const lastId = getLastActiveThreadId();
+    if (lastId && threads.some((t) => t.id === lastId)) {
+      selectThread(lastId);
+    }
+  }, [isLoadingThreads, threads, selectedThreadId, selectThread]);
+
+  // Keep active thread pointer updated as user switches threads or taps New Chat
+  useEffect(() => {
+    if (selectedThreadId) {
+      setLastActiveThreadId(selectedThreadId);
+    } else if (prevSelectedIdRef.current !== null) {
+      // User explicitly switched from an active thread back to New Chat
+      setLastActiveThreadId(null);
+    }
+    prevSelectedIdRef.current = selectedThreadId;
+  }, [selectedThreadId]);
+
+  // Persist completed turns cleanly whenever streaming finishes
+  useEffect(() => {
+    if (!selectedThreadId || isRunning || messages.length === 0) return;
+    saveThreadMessages(selectedThreadId, messages);
+  }, [selectedThreadId, isRunning, messages]);
+
+  return null;
+}
 
 export function UlamAssistantClient() {
   const { settings, menuItems } = useStorefrontData();
@@ -192,6 +236,7 @@ export function UlamAssistantClient() {
       <div className="silangan-openui-shell min-h-0 flex-1">
         <AgentInterface
           llm={llm}
+          storage={localAssistantStorage}
           componentLibrary={library}
           agentName="Silangan Ulam Planner"
           logoUrl="/icons/icon-192x192.png"
@@ -200,6 +245,7 @@ export function UlamAssistantClient() {
           onAction={handleCustomAction}
           theme={{ mode: "light" }}
         >
+          <ThreadPersistenceSync />
           <AgentInterface.Welcome
             title="Plan your Barangay Silangan ulam"
             description="Ask for budget meal plans, pantry-exclusion savings, RTC vs RTE comparisons, or your morning delivery wave."
