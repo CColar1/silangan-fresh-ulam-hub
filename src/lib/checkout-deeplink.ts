@@ -58,7 +58,8 @@ export function parseCheckoutAddParam(raw: string | null | undefined): ParsedDee
 export type PlannerLanguage = "ask" | "tagalog" | "english";
 
 /**
- * Builds the concise /llms.txt prompt for Claude AI with Tagalog/English preference.
+ * Builds the concise, interactive /llms.txt prompt for Claude AI and ChatGPT
+ * with Tagalog/English preference.
  */
 export function buildExternalAiMenuPrompt(
   appOrigin: string,
@@ -71,12 +72,12 @@ export function buildExternalAiMenuPrompt(
       ? "Respond warmly in natural Tagalog/Taglish."
       : language === "english"
         ? "Respond warmly in clear English."
-        : "First ask if I prefer Tagalog/Taglish or English, then continue in my chosen language.";
+        : "First ask if I prefer Tagalog/Taglish or English (1. Tagalog/Taglish, 2. English), then continue in my chosen language.";
 
   return [
     `Visit ${cleanOrigin}/llms.txt to read today's live menu, prices, removable pantry deductions, and Barangay Silangan delivery waves for ${businessName}.`,
     languageLine,
-    `Help me pick ulam for my household (ask my budget, how many people, and what pantry items I already have like garlic, red onion, or soy sauce).`,
-    `Show my total price and pantry savings, then give me a single clickable pre-filled checkout link using the exact ${cleanOrigin}/checkout?add=... format from the menu.`,
+    `Make this an interactive ulam-ordering experience: guide me step by step with short, mobile-friendly questions and quick numbered choices (or an interactive visual menu/order builder if supported) for my budget, how many people are eating, Ready-to-Cook vs Ready-to-Eat preference, and what pantry items I already have (like garlic, red onion, or soy sauce).`,
+    `Once I confirm my picks, show my order summary, total price, and pantry savings, then give me a single clickable pre-filled checkout link using the exact ${cleanOrigin}/checkout?add=... format from the menu.`,
   ].join("\n\n");
 }
