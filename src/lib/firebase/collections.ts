@@ -19,6 +19,7 @@ export const DOC_IDS = {
   STORE_SETTINGS: "store",
   DA_BENCHMARKS_LATEST: "latest",
   DA_SCRAPER_STATE: "da_scraper_state",
+  QUARTERLY_ROLLOVER: "quarterly_rollover",
 } as const;
 
 export const STORAGE_PATHS = {

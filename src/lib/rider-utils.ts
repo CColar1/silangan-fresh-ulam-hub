@@ -91,7 +91,7 @@ export async function compressPodToDataUrl(
         ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
         const dataUrl = canvas.toDataURL("image/jpeg", quality);
         if (
-          dataUrl.startsWith("data:image/jpeg;base64,") &&
+          dataUrl.startsWith("data:image/jpeg;base64,/9j/") &&
           dataUrl.length <= maxChars
         ) {
           resolve(dataUrl);

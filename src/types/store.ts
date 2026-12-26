@@ -41,3 +41,17 @@ export interface StoreSettings {
   deliveryZones: DeliveryZonesMap;
   updatedAt: FirestoreTimestamp;
 }
+
+/**
+ * Firestore document: `system_meta/quarterly_rollover`
+ * Tracks quarterly auto-export & clean-slate approval settings and audit history.
+ */
+export interface QuarterlyRolloverMeta {
+  enabled: boolean;
+  lastCompletedQuarter: string;
+  lastDismissedQuarter: string;
+  lastDeletedOrdersCount: number;
+  lastDeletedStopsCount: number;
+  lastExportedAt?: FirestoreTimestamp;
+  updatedAt: FirestoreTimestamp;
+}

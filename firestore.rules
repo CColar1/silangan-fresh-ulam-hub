@@ -171,8 +171,8 @@ service cloud.firestore {
 
     function isValidPodDataUrl(val) {
       return val is string
-        && val.size() <= 150000
-        && hasPrefix(val, 'data:image/jpeg;base64,');
+        && val.toUtf8().size() <= 150000
+        && hasPrefix(val, 'data:image/jpeg;base64,/9j/');
     }
 
     function isValidYmdDate(val) {
@@ -257,6 +257,26 @@ service cloud.firestore {
         && data.rowCount is int && data.rowCount >= 0 && data.rowCount <= 5000
         && data.parserUsed in ['deterministic', 'gemini_fallback']
         && data.lastSyncedAt is timestamp;
+    }
+
+    function isValidQuarterlyRolloverMeta(data) {
+      return data.keys().hasAll([
+          'enabled', 'lastCompletedQuarter', 'lastDismissedQuarter',
+          'lastDeletedOrdersCount', 'lastDeletedStopsCount', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'enabled', 'lastCompletedQuarter', 'lastDismissedQuarter',
+          'lastDeletedOrdersCount', 'lastDeletedStopsCount', 'lastExportedAt', 'updatedAt'
+        ])
+        && data.enabled is bool
+        && data.lastCompletedQuarter is string
+        && (data.lastCompletedQuarter == '' || data.lastCompletedQuarter.matches('^\\d{4}-Q[1-4]$'))
+        && data.lastDismissedQuarter is string
+        && (data.lastDismissedQuarter == '' || data.lastDismissedQuarter.matches('^\\d{4}-Q[1-4]$'))
+        && data.lastDeletedOrdersCount is int && data.lastDeletedOrdersCount >= 0 && data.lastDeletedOrdersCount <= 100000
+        && data.lastDeletedStopsCount is int && data.lastDeletedStopsCount >= 0 && data.lastDeletedStopsCount <= 100000
+        && (!('lastExportedAt' in data) || data.lastExportedAt is timestamp)
+        && data.updatedAt is timestamp;
     }
 
     function isValidIngredient(data) {
@@ -650,7 +670,11 @@ service cloud.firestore {
 
     match /system_meta/{docId} {
       allow get, list: if isAdmin();
-      allow create, update: if isAdmin() && isValidSystemMeta(request.resource.data);
+      allow create, update: if isAdmin()
+        && (
+          (docId == 'da_scraper_state' && isValidSystemMeta(request.resource.data))
+          || (docId == 'quarterly_rollover' && isValidQuarterlyRolloverMeta(request.resource.data))
+        );
       allow delete: if false;
     }
 

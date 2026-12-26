@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -9,6 +9,7 @@ import {
   Check,
   CheckCircle2,
   ChefHat,
+  FileSpreadsheet,
   PackageCheck,
   ReceiptText,
   Settings,
@@ -32,6 +33,14 @@ import { getFirebaseServices, isFirebaseConfigured } from "@/lib/firebase/client
 import { COLLECTIONS, DOC_IDS } from "@/lib/firebase/collections";
 import { computeDualModeCosting, formatPhp } from "@/lib/pricing";
 import {
+  buildPeriodReportSummary,
+  formatQuarterKeyLabel,
+  generateArchiveJson,
+  generateOrdersLedgerCsv,
+  getPhtQuarterContext,
+  triggerFileDownload,
+} from "@/lib/reports";
+import {
   buildSeedCatalogWithCosting,
   SEED_DA_BENCHMARKS,
   SEED_INGREDIENTS,
@@ -44,10 +53,25 @@ import type {
   MenuCosting,
   MenuItem,
   Order,
+  QuarterlyRolloverMeta,
   UserProfile,
 } from "@/types";
+import { AdminReportsPanel } from "./AdminReportsPanel";
+import {
+  QuarterlyCleanSlateModal,
+  type CleanSlateProposal,
+} from "./QuarterlyCleanSlateModal";
 
-type AdminTab = "ocr" | "palengke" | "prep" | "costing" | "settings";
+type AdminTab = "ocr" | "palengke" | "prep" | "costing" | "reports" | "settings";
+
+const DEFAULT_QUARTERLY_META: QuarterlyRolloverMeta = {
+  enabled: true,
+  lastCompletedQuarter: "",
+  lastDismissedQuarter: "",
+  lastDeletedOrdersCount: 0,
+  lastDeletedStopsCount: 0,
+  updatedAt: "",
+};
 
 const SEED_COSTINGS_INIT = buildSeedCatalogWithCosting().menuCostings.map((c) => ({
   ...c,
@@ -121,6 +145,16 @@ export function AdminHubClient() {
   const [simAddOnAttachPct, setSimAddOnAttachPct] = useState<number>(35);
   const [simAvgAddOnProfit, setSimAvgAddOnProfit] = useState<number>(18);
 
+  // Quarterly Auto-Export & Clean-Slate approval popup state
+  const [quarterlyMeta, setQuarterlyMeta] = useState<QuarterlyRolloverMeta>(DEFAULT_QUARTERLY_META);
+  const [ordersLoaded, setOrdersLoaded] = useState<boolean>(!configured);
+  const [stopsLoaded, setStopsLoaded] = useState<boolean>(!configured);
+  const [quarterlyMetaLoaded, setQuarterlyMetaLoaded] = useState<boolean>(!configured);
+  const [cleanSlateProposal, setCleanSlateProposal] = useState<CleanSlateProposal | null>(null);
+  const [cleanSlateProcessing, setCleanSlateProcessing] = useState<boolean>(false);
+  const [cleanSlateError, setCleanSlateError] = useState<string | null>(null);
+  const autoPromptCheckedRef = useRef<boolean>(false);
+
   useEffect(() => {
     setMenuItems(liveMenu);
   }, [liveMenu]);
@@ -136,6 +170,9 @@ export function AdminHubClient() {
       setOrders([]);
       setStops([]);
       setStaff([]);
+      setOrdersLoaded(false);
+      setStopsLoaded(false);
+      setQuarterlyMetaLoaded(false);
       return;
     }
     const { db } = getFirebaseServices();
@@ -147,15 +184,23 @@ export function AdminHubClient() {
         collection(db, COLLECTIONS.ORDERS),
         (snap) => {
           setOrders(snap.docs.map((d) => d.data() as Order));
+          setOrdersLoaded(true);
         },
-        onErr("orders")
+        (err) => {
+          onErr("orders")(err);
+          setOrdersLoaded(true);
+        }
       ),
       onSnapshot(
         collection(db, COLLECTIONS.DELIVERY_STOPS),
         (snap) => {
           setStops(snap.docs.map((d) => d.data() as DeliveryStop));
+          setStopsLoaded(true);
         },
-        onErr("delivery_stops")
+        (err) => {
+          onErr("delivery_stops")(err);
+          setStopsLoaded(true);
+        }
       ),
       onSnapshot(
         collection(db, COLLECTIONS.INGREDIENTS),
@@ -183,6 +228,30 @@ export function AdminHubClient() {
         onErr("da_benchmarks")
       ),
       onSnapshot(
+        doc(db, COLLECTIONS.SYSTEM_META, DOC_IDS.QUARTERLY_ROLLOVER),
+        (snap) => {
+          if (snap.exists()) {
+            const d = snap.data() as Partial<QuarterlyRolloverMeta>;
+            setQuarterlyMeta({
+              enabled: typeof d.enabled === "boolean" ? d.enabled : true,
+              lastCompletedQuarter: String(d.lastCompletedQuarter ?? ""),
+              lastDismissedQuarter: String(d.lastDismissedQuarter ?? ""),
+              lastDeletedOrdersCount: Number(d.lastDeletedOrdersCount ?? 0),
+              lastDeletedStopsCount: Number(d.lastDeletedStopsCount ?? 0),
+              lastExportedAt: d.lastExportedAt,
+              updatedAt: d.updatedAt ?? "",
+            });
+          } else {
+            setQuarterlyMeta(DEFAULT_QUARTERLY_META);
+          }
+          setQuarterlyMetaLoaded(true);
+        },
+        (err) => {
+          onErr("quarterly_rollover")(err);
+          setQuarterlyMetaLoaded(true);
+        }
+      ),
+      onSnapshot(
         collection(db, COLLECTIONS.USERS),
         (snap) => {
           setStaff(snap.docs.map((d) => d.data() as UserProfile));
@@ -193,9 +262,241 @@ export function AdminHubClient() {
     return () => unsubs.forEach((u) => u());
   }, [configured, authLoading, user, role]);
 
+  // Automatic Quarterly Rollover Popup Check (runs once live data is ready)
+  useEffect(() => {
+    if (autoPromptCheckedRef.current) return;
+    if (!ordersLoaded || !stopsLoaded || !quarterlyMetaLoaded) return;
+    if (!quarterlyMeta.enabled) return;
+
+    const { current, previous } = getPhtQuarterContext(new Date());
+    if (
+      quarterlyMeta.lastCompletedQuarter === previous.key ||
+      quarterlyMeta.lastDismissedQuarter === previous.key
+    ) {
+      autoPromptCheckedRef.current = true;
+      return;
+    }
+
+    const pastOrders = orders.filter((o) => (o.deliveryDate || "") < current.startDate);
+    const pastStops = stops.filter((s) => (s.deliveryDate || "") < current.startDate);
+
+    if (pastOrders.length === 0 && pastStops.length === 0) {
+      autoPromptCheckedRef.current = true;
+      return;
+    }
+
+    autoPromptCheckedRef.current = true;
+    const pastRevenue = pastOrders.reduce(
+      (sum, o) => sum + (o.fulfillmentStatus === "cancelled" ? 0 : Number(o.subtotal ?? 0)),
+      0
+    );
+
+    setCleanSlateError(null);
+    setCleanSlateProposal({
+      isAutomaticPrompt: true,
+      quarterKey: previous.key,
+      title: `Quarterly Clean Slate Ready (${previous.label})`,
+      subtitle: `New quarter ${current.label} has started. Approve to auto-export ${previous.label} & earlier reports and clear those records for a fresh start.`,
+      orderCount: pastOrders.length,
+      stopCount: pastStops.length,
+      grossRevenue: pastRevenue,
+      orderIds: pastOrders.map((o) => o.id),
+      stopIds: pastStops.map((s) => s.orderId),
+    });
+  }, [orders, stops, ordersLoaded, stopsLoaded, quarterlyMeta, quarterlyMetaLoaded]);
+
   function notify(msg: string) {
     setToast(msg);
-    window.setTimeout(() => setToast(null), 2600);
+    window.setTimeout(() => setToast(null), 3200);
+  }
+
+  function exportProposalBundle(proposal: CleanSlateProposal) {
+    const orderIdSet = new Set(proposal.orderIds);
+    const stopIdSet = new Set(proposal.stopIds);
+    const targetOrders = orders.filter((o) => orderIdSet.has(o.id));
+    const targetStops = stops.filter((s) => stopIdSet.has(s.orderId));
+    const { todayYmd } = getPhtQuarterContext(new Date());
+    const periodLabel =
+      proposal.quarterKey === "MANUAL_CLEAN_SLATE"
+        ? "Clean Slate Export"
+        : formatQuarterKeyLabel(proposal.quarterKey);
+    const slug =
+      proposal.quarterKey === "MANUAL_CLEAN_SLATE"
+        ? "clean-slate"
+        : proposal.quarterKey.toLowerCase();
+
+    const summary = buildPeriodReportSummary(targetOrders, targetStops, costings, periodLabel);
+    const csv = generateOrdersLedgerCsv(targetOrders, targetStops);
+    const archiveJson = generateArchiveJson({
+      businessName: businessNameDraft.trim() || liveSettings.businessName,
+      periodKey: proposal.quarterKey,
+      periodLabel,
+      summary,
+      orders: targetOrders,
+      stops: targetStops,
+      menuItems,
+    });
+
+    // Trigger CSV immediately inside the click gesture, then JSON backup shortly after
+    triggerFileDownload(
+      csv,
+      `silangan-fresh-orders-${slug}-${todayYmd}.csv`,
+      "text/csv;charset=utf-8;"
+    );
+    window.setTimeout(() => {
+      triggerFileDownload(
+        archiveJson,
+        `silangan-fresh-archive-${slug}-${todayYmd}.json`,
+        "application/json;charset=utf-8;"
+      );
+    }, 350);
+  }
+
+  async function handleToggleQuarterlyAutoPrompt(nextEnabled: boolean) {
+    const prev = quarterlyMeta;
+    setQuarterlyMeta((cur) => ({ ...cur, enabled: nextEnabled }));
+    if (configured && user) {
+      try {
+        const { db } = getFirebaseServices();
+        await setDoc(doc(db, COLLECTIONS.SYSTEM_META, DOC_IDS.QUARTERLY_ROLLOVER), {
+          enabled: nextEnabled,
+          lastCompletedQuarter: prev.lastCompletedQuarter,
+          lastDismissedQuarter: prev.lastDismissedQuarter,
+          lastDeletedOrdersCount: prev.lastDeletedOrdersCount,
+          lastDeletedStopsCount: prev.lastDeletedStopsCount,
+          ...(prev.lastExportedAt && typeof prev.lastExportedAt !== "string"
+            ? { lastExportedAt: prev.lastExportedAt }
+            : {}),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        setQuarterlyMeta(prev);
+        notify(`Could not update quarterly setting: ${err instanceof Error ? err.message : "error"}`);
+        return;
+      }
+    }
+    notify(
+      nextEnabled
+        ? "Quarterly auto-export approval popup enabled."
+        : "Quarterly auto-export approval popup paused."
+    );
+  }
+
+  async function handleApproveCleanSlate(options: { resetMenuSlots: boolean }) {
+    if (!cleanSlateProposal) return;
+    const proposal = cleanSlateProposal;
+
+    setCleanSlateProcessing(true);
+    setCleanSlateError(null);
+
+    try {
+      // 1. ALWAYS auto-export CSV + JSON backup first before deleting any records
+      exportProposalBundle(proposal);
+
+      if (!configured || !user) {
+        const orderIdSet = new Set(proposal.orderIds);
+        const stopIdSet = new Set(proposal.stopIds);
+        setOrders((prev) => prev.filter((o) => !orderIdSet.has(o.id)));
+        setStops((prev) => prev.filter((s) => !stopIdSet.has(s.orderId)));
+        setQuarterlyMeta((prev) => ({
+          ...prev,
+          lastCompletedQuarter:
+            proposal.quarterKey === "MANUAL_CLEAN_SLATE"
+              ? prev.lastCompletedQuarter
+              : proposal.quarterKey,
+          lastDeletedOrdersCount: proposal.orderCount,
+          lastDeletedStopsCount: proposal.stopCount,
+          lastExportedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }));
+        setCleanSlateProposal(null);
+        notify(
+          `Auto-exported report & cleared ${proposal.orderCount} orders for a clean slate.`
+        );
+        return;
+      }
+
+      // 2. Delete ONLY the exact exported IDs via verified admin server endpoint
+      const idToken = await user.getIdToken(true);
+      const res = await fetch("/api/admin/quarterly-reset", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          approved: true,
+          exportedConfirmed: true,
+          quarterKey: proposal.quarterKey,
+          orderIds: proposal.orderIds,
+          stopIds: proposal.stopIds,
+          resetMenuSlots: options.resetMenuSlots,
+          enabled: quarterlyMeta.enabled,
+        }),
+      });
+
+      const payload = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        deletedOrdersCount?: number;
+        deletedStopsCount?: number;
+      };
+
+      if (!res.ok) {
+        throw new Error(payload.error || "Could not complete clean-slate delete.");
+      }
+
+      setCleanSlateProposal(null);
+      notify(
+        `Report exported & clean slate complete (${payload.deletedOrdersCount ?? proposal.orderCount} orders, ${payload.deletedStopsCount ?? proposal.stopCount} stops cleared).`
+      );
+    } catch (err) {
+      setCleanSlateError(
+        err instanceof Error
+          ? err.message
+          : "Clean-slate failed. Your exported report is still saved on your device."
+      );
+    } finally {
+      setCleanSlateProcessing(false);
+    }
+  }
+
+  function handleExportOnlyFromModal() {
+    if (!cleanSlateProposal) return;
+    exportProposalBundle(cleanSlateProposal);
+    setCleanSlateProposal(null);
+    notify("Exported CSV + JSON backup. No records were deleted.");
+  }
+
+  async function handleDismissCleanSlate(skipQuarter: boolean) {
+    const proposal = cleanSlateProposal;
+    setCleanSlateProposal(null);
+    setCleanSlateError(null);
+
+    if (
+      skipQuarter &&
+      proposal &&
+      proposal.quarterKey !== "MANUAL_CLEAN_SLATE" &&
+      configured &&
+      user
+    ) {
+      try {
+        const { db } = getFirebaseServices();
+        await setDoc(doc(db, COLLECTIONS.SYSTEM_META, DOC_IDS.QUARTERLY_ROLLOVER), {
+          enabled: quarterlyMeta.enabled,
+          lastCompletedQuarter: quarterlyMeta.lastCompletedQuarter,
+          lastDismissedQuarter: proposal.quarterKey,
+          lastDeletedOrdersCount: quarterlyMeta.lastDeletedOrdersCount,
+          lastDeletedStopsCount: quarterlyMeta.lastDeletedStopsCount,
+          ...(quarterlyMeta.lastExportedAt && typeof quarterlyMeta.lastExportedAt !== "string"
+            ? { lastExportedAt: quarterlyMeta.lastExportedAt }
+            : {}),
+          updatedAt: serverTimestamp(),
+        });
+        notify(`Skipped quarterly clean-slate prompt for ${formatQuarterKeyLabel(proposal.quarterKey)}.`);
+      } catch {
+        // Non-blocking
+      }
+    }
   }
 
   const ingredientMap = useMemo(() => {
@@ -619,7 +920,7 @@ export function AdminHubClient() {
         </div>
       )}
 
-      {/* 5 Operational Tabs */}
+      {/* 6 Operational Tabs */}
       <nav className="flex gap-1.5 overflow-x-auto rounded-2xl border border-[#E7E2D9] bg-white p-1.5 shadow-xs">
         {(
           [
@@ -627,6 +928,7 @@ export function AdminHubClient() {
             { id: "palengke", label: "3AM Palengke", icon: ShoppingBasket },
             { id: "prep", label: "Prep & Rider", icon: ChefHat },
             { id: "costing", label: "Dual Costing", icon: Calculator },
+            { id: "reports", label: "Reports", icon: FileSpreadsheet },
             { id: "settings", label: "Menu & Staff", icon: Settings },
           ] as const
         ).map((item) => {
@@ -1397,6 +1699,36 @@ export function AdminHubClient() {
             ))}
           </section>
         </div>
+      )}
+
+      {/* Tab 6: Reports Export & Quarterly Clean Slate */}
+      {tab === "reports" && (
+        <AdminReportsPanel
+          businessName={businessNameDraft.trim() || liveSettings.businessName}
+          orders={orders}
+          stops={stops}
+          menuItems={menuItems}
+          costings={costings}
+          quarterlyMeta={quarterlyMeta}
+          onToggleAutoPrompt={handleToggleQuarterlyAutoPrompt}
+          onRequestCleanSlate={(proposal) => {
+            setCleanSlateError(null);
+            setCleanSlateProposal(proposal);
+          }}
+          onNotify={notify}
+        />
+      )}
+
+      {/* Quarterly Auto-Export & Clean Slate Approval Popup */}
+      {cleanSlateProposal && (
+        <QuarterlyCleanSlateModal
+          proposal={cleanSlateProposal}
+          processing={cleanSlateProcessing}
+          error={cleanSlateError}
+          onApproveExportAndDelete={handleApproveCleanSlate}
+          onExportOnly={handleExportOnlyFromModal}
+          onDismiss={(skipQuarter) => void handleDismissCleanSlate(skipQuarter)}
+        />
       )}
     </main>
   );
