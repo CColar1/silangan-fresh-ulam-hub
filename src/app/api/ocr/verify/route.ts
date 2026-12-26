@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
 import { createWorker } from "tesseract.js";
-import { getFirebaseAdmin } from "@/lib/firebase/admin";
+import { getFirebaseAdmin, verifyFirebaseIdToken } from "@/lib/firebase/admin";
 import { COLLECTIONS, DOC_IDS } from "@/lib/firebase/collections";
 import { evaluateOcrResult, normalizeRefNumber } from "@/lib/ocr-logic";
 import { parseReceiptText, type ParsedReceiptFields } from "@/lib/receipt-text-parser";
@@ -149,11 +149,15 @@ export async function POST(request: Request) {
       return jsonNoStore({ error: "Sign in is required to verify a receipt." }, 401);
     }
 
-    const { auth, db, storage } = getFirebaseAdmin();
+    const { db, storage } = getFirebaseAdmin();
     let decoded;
     try {
-      decoded = await auth.verifyIdToken(token, true);
-    } catch {
+      decoded = await verifyFirebaseIdToken(token);
+    } catch (err) {
+      console.warn(
+        "[POST /api/ocr/verify] ID token verification failed:",
+        err instanceof Error ? err.message : "unknown"
+      );
       return jsonNoStore({ error: "Authentication expired. Please sign in again." }, 401);
     }
 

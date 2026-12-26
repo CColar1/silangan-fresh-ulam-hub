@@ -1,5 +1,5 @@
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
-import { getFirebaseAdmin } from "@/lib/firebase/admin";
+import { getFirebaseAdmin, verifyFirebaseIdToken } from "@/lib/firebase/admin";
 import { COLLECTIONS, DOC_IDS } from "@/lib/firebase/collections";
 import { computeRtcUnitPricing } from "@/lib/pricing";
 import {
@@ -9,6 +9,7 @@ import {
   readBoundedJson,
   verifySameOrigin,
 } from "@/lib/security";
+import { buildSeedCatalogWithCosting, SEED_STORE_SETTINGS } from "@/lib/seed-data";
 import { getActiveCutoffSchedule } from "@/lib/time";
 import type {
   DeliveryZoneId,
@@ -123,11 +124,15 @@ export async function POST(request: Request) {
       return jsonNoStore({ error: "Sign in is required to place an order." }, 401);
     }
 
-    const { auth, db } = getFirebaseAdmin();
+    const { db } = getFirebaseAdmin();
     let decoded;
     try {
-      decoded = await auth.verifyIdToken(token, true);
-    } catch {
+      decoded = await verifyFirebaseIdToken(token);
+    } catch (err) {
+      console.warn(
+        "[POST /api/orders] ID token verification failed:",
+        err instanceof Error ? err.message : "unknown"
+      );
       return jsonNoStore({ error: "Authentication expired. Please sign in again." }, 401);
     }
 
@@ -215,14 +220,16 @@ export async function POST(request: Request) {
     }
 
     const orderRef = db.collection(COLLECTIONS.ORDERS).doc();
+    const seededCatalog = buildSeedCatalogWithCosting().menuItems;
+    const seededById = new Map(seededCatalog.map((d) => [d.id, d]));
 
     const result = await db.runTransaction(async (tx) => {
       const settingsRef = db.collection(COLLECTIONS.SETTINGS).doc(DOC_IDS.STORE_SETTINGS);
       const settingsSnap = await tx.get(settingsRef);
-      if (!settingsSnap.exists) {
-        throw new Error("STORE_NOT_CONFIGURED");
-      }
-      const settings = settingsSnap.data() as StoreSettings;
+      const settingsMissing = !settingsSnap.exists;
+      const settings: StoreSettings = settingsSnap.exists
+        ? (settingsSnap.data() as StoreSettings)
+        : ({ ...SEED_STORE_SETTINGS, updatedAt: new Date().toISOString() } as StoreSettings);
 
       let resolvedZone = rawSubdivision
         ? resolveZoneForSubdivision(settings, rawSubdivision)
@@ -247,9 +254,18 @@ export async function POST(request: Request) {
       );
 
       const dishMap = new Map<string, MenuItem>();
-      for (const snap of dishSnaps) {
+      const missingSeedDishes = new Set<string>();
+      for (let i = 0; i < uniqueDishIds.length; i++) {
+        const id = uniqueDishIds[i]!;
+        const snap = dishSnaps[i]!;
         if (snap.exists) {
           dishMap.set(snap.id, snap.data() as MenuItem);
+        } else {
+          const seeded = seededById.get(id);
+          if (seeded) {
+            dishMap.set(id, { ...seeded, updatedAt: new Date().toISOString() });
+            missingSeedDishes.add(id);
+          }
         }
       }
 
@@ -341,18 +357,43 @@ export async function POST(request: Request) {
       }
 
       const now = FieldValue.serverTimestamp();
+      if (settingsMissing) {
+        tx.set(settingsRef, {
+          ...SEED_STORE_SETTINGS,
+          updatedAt: now,
+        });
+      }
+
       for (const dishId of new Set([...rtcDecrementMap.keys(), ...rteDecrementMap.keys()])) {
         const dish = dishMap.get(dishId)!;
         const rtcDec = rtcDecrementMap.get(dishId) ?? 0;
         const rteDec = rteDecrementMap.get(dishId) ?? 0;
-        const patch: Record<string, unknown> = { updatedAt: now };
-        if (rtcDec > 0) {
-          patch["modes.rtc.remainingPieceSlots"] = dish.modes.rtc.remainingPieceSlots - rtcDec;
+        if (missingSeedDishes.has(dishId)) {
+          const seeded = seededById.get(dishId)!;
+          tx.set(db.collection(COLLECTIONS.MENU_ITEMS).doc(dishId), {
+            ...seeded,
+            modes: {
+              rtc: {
+                ...seeded.modes.rtc,
+                remainingPieceSlots: seeded.modes.rtc.remainingPieceSlots - rtcDec,
+              },
+              rte: {
+                ...seeded.modes.rte,
+                remainingPackSlots: seeded.modes.rte.remainingPackSlots - rteDec,
+              },
+            },
+            updatedAt: now,
+          });
+        } else {
+          const patch: Record<string, unknown> = { updatedAt: now };
+          if (rtcDec > 0) {
+            patch["modes.rtc.remainingPieceSlots"] = dish.modes.rtc.remainingPieceSlots - rtcDec;
+          }
+          if (rteDec > 0) {
+            patch["modes.rte.remainingPackSlots"] = dish.modes.rte.remainingPackSlots - rteDec;
+          }
+          tx.update(db.collection(COLLECTIONS.MENU_ITEMS).doc(dishId), patch);
         }
-        if (rteDec > 0) {
-          patch["modes.rte.remainingPackSlots"] = dish.modes.rte.remainingPackSlots - rteDec;
-        }
-        tx.update(db.collection(COLLECTIONS.MENU_ITEMS).doc(dishId), patch);
       }
 
       const finalSubtotal = roundMoney(subtotal);

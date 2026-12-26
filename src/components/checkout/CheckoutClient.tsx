@@ -315,7 +315,7 @@ export function CheckoutClient({
       }
 
       // 1. Create order atomically via trusted server API route
-      const idToken = await user.getIdToken();
+      const idToken = await user.getIdToken(true);
       const response = await fetch("/api/orders", {
         method: "POST",
         headers: {

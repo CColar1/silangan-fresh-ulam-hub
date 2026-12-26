@@ -1,1 +1,4 @@
-export { dynamic, GET, HEAD, OPTIONS, runtime } from "@/app/llms.txt/route";
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export { GET, HEAD, OPTIONS } from "@/app/llms.txt/route";

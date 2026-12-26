@@ -251,7 +251,7 @@ export function InlineCheckoutCard({
       }
 
       // 1. Atomic order creation via /api/orders
-      const idToken = await user.getIdToken();
+      const idToken = await user.getIdToken(true);
       const response = await fetch("/api/orders", {
         method: "POST",
         headers: {
