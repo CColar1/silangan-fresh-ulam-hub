@@ -92,6 +92,8 @@ export interface OrderDelivery {
 export interface Order {
   id: string;
   customerUid: string;
+  isGuest?: boolean;
+  trackingTokenHash?: string;
   /** YYYY-MM-DD in Asia/Manila (PHT) representing the morning delivery date */
   deliveryDate: string;
   customer: OrderCustomer;

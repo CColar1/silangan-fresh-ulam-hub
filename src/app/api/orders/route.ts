@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdmin, verifyFirebaseIdToken } from "@/lib/firebase/admin";
 import { COLLECTIONS, DOC_IDS } from "@/lib/firebase/collections";
@@ -11,6 +12,7 @@ import {
 } from "@/lib/security";
 import { buildSeedCatalogWithCosting, SEED_STORE_SETTINGS } from "@/lib/seed-data";
 import { getActiveCutoffSchedule } from "@/lib/time";
+import { generateTrackingToken, hashTrackingToken } from "@/lib/tracking-token";
 import type {
   DeliveryZoneId,
   DishMode,
@@ -41,6 +43,7 @@ interface CreateOrderBody {
     };
   };
   paymentMethod?: "qrph" | "cod";
+  guestCheckout?: boolean;
   items: CreateOrderLineInput[];
 }
 
@@ -117,41 +120,62 @@ export async function POST(request: Request) {
       );
     }
 
-    // 3. Require valid, non-revoked Firebase Auth Bearer ID token
-    const authHeader = request.headers.get("authorization") ?? "";
-    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    if (!token || token.length > 8192) {
-      return jsonNoStore({ error: "Sign in is required to place an order." }, 401);
-    }
-
-    const { db } = getFirebaseAdmin();
-    let decoded;
-    try {
-      decoded = await verifyFirebaseIdToken(token);
-    } catch (err) {
-      console.warn(
-        "[POST /api/orders] ID token verification failed:",
-        err instanceof Error ? err.message : "unknown"
-      );
-      return jsonNoStore({ error: "Authentication expired. Please sign in again." }, 401);
-    }
-
-    // 4. Per-UID sliding-window rate limit (10 orders / 10 min)
-    const uidLimit = checkRateLimit(`orders:uid:${decoded.uid}`, 10, 10 * 60 * 1000);
-    if (!uidLimit.allowed) {
-      return jsonNoStore(
-        { error: "Order rate limit reached. Please try again shortly." },
-        429,
-        { "Retry-After": String(uidLimit.retryAfterSec) }
-      );
-    }
-
-    // 5. Enforce JSON Content-Type and 32 KB max payload size
+    // 3. Enforce JSON Content-Type and 32 KB max payload size
     const parsed = await readBoundedJson<CreateOrderBody>(request, 32 * 1024);
     if (!parsed.ok) {
       return jsonNoStore({ error: parsed.error }, parsed.status);
     }
     const body = parsed.data;
+
+    // 4. Authenticate via Firebase Auth Bearer ID token OR explicit Guest Checkout
+    const authHeader = request.headers.get("authorization") ?? "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    const clientIp = getClientIp(request);
+
+    const { db } = getFirebaseAdmin();
+    let customerUid = "";
+    let isGuest = false;
+
+    if (token) {
+      if (token.length > 8192) {
+        return jsonNoStore({ error: "Invalid authentication token." }, 401);
+      }
+      try {
+        const decoded = await verifyFirebaseIdToken(token);
+        customerUid = decoded.uid;
+      } catch (err) {
+        console.warn(
+          "[POST /api/orders] ID token verification failed:",
+          err instanceof Error ? err.message : "unknown"
+        );
+        return jsonNoStore({ error: "Authentication expired. Please sign in again." }, 401);
+      }
+
+      const uidLimit = checkRateLimit(`orders:uid:${customerUid}`, 10, 10 * 60 * 1000);
+      if (!uidLimit.allowed) {
+        return jsonNoStore(
+          { error: "Order rate limit reached. Please try again shortly." },
+          429,
+          { "Retry-After": String(uidLimit.retryAfterSec) }
+        );
+      }
+    } else if (body?.guestCheckout === true) {
+      const guestLimit = checkRateLimit(`orders:guest:${clientIp}`, 8, 10 * 60 * 1000);
+      if (!guestLimit.allowed) {
+        return jsonNoStore(
+          { error: "Guest order limit reached. Please sign in or wait a few minutes." },
+          429,
+          { "Retry-After": String(guestLimit.retryAfterSec) }
+        );
+      }
+      isGuest = true;
+      customerUid = `guest_${randomBytes(8).toString("hex")}`;
+    } else {
+      return jsonNoStore(
+        { error: "Sign in with Google or choose Continue as Guest to place your order." },
+        401
+      );
+    }
 
     const customerName = String(body?.customer?.name ?? "").trim();
     const customerPhone = String(body?.customer?.phone ?? "").trim();
@@ -400,10 +424,14 @@ export async function POST(request: Request) {
       const editableUntilTs = Timestamp.fromDate(schedule.cutoffDate);
 
       const paymentMethod = body.paymentMethod === "cod" ? "cod" : "qrph";
+      const trackingToken = generateTrackingToken();
+      const trackingTokenHash = hashTrackingToken(trackingToken);
 
       tx.set(orderRef, {
         id: orderRef.id,
-        customerUid: decoded.uid,
+        customerUid,
+        isGuest,
+        trackingTokenHash,
         deliveryDate: schedule.deliveryDate,
         customer: {
           name: customerName,
@@ -434,6 +462,8 @@ export async function POST(request: Request) {
 
       return {
         orderId: orderRef.id,
+        trackingToken,
+        isGuest,
         subtotal: finalSubtotal,
         paymentMethod,
         deliveryDate: schedule.deliveryDate,

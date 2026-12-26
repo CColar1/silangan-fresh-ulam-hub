@@ -27,7 +27,7 @@ interface AuthContextValue {
   active: boolean;
   loading: boolean;
   configured: boolean;
-  signInWithGoogle: () => Promise<void>;
+  signInWithGoogle: () => Promise<User | null>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -40,7 +40,7 @@ const AuthContext = createContext<AuthContextValue>({
   active: true,
   loading: true,
   configured: false,
-  signInWithGoogle: async () => {},
+  signInWithGoogle: async () => null,
   signInWithEmail: async () => {},
   sendPasswordReset: async () => {},
   signOut: async () => {},
@@ -133,11 +133,12 @@ export function AuthProvider({
 
   const active = isBootstrappedOwner ? true : profile ? profile.active : true;
 
-  async function signInWithGoogle() {
-    if (!configured) return;
+  async function signInWithGoogle(): Promise<User | null> {
+    if (!configured) return null;
     const { auth } = getFirebaseServices();
     const provider = new GoogleAuthProvider();
-    await signInWithPopup(auth, provider);
+    const result = await signInWithPopup(auth, provider);
+    return result.user;
   }
 
   async function signInWithEmail(email: string, password: string) {

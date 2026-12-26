@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Bike, ShoppingBag, Sparkles, Store } from "lucide-react";
+import { Bike, PackageSearch, ShoppingBag, Sparkles, Store } from "lucide-react";
 import { useCart } from "@/components/cart/CartProvider";
 import { InstallPromptCard } from "@/components/pwa/InstallPromptCard";
 import { useStorefrontData } from "@/hooks/useStorefrontData";
+import { loadSavedTrackedOrders } from "@/lib/guest-tracking";
 import { formatPhp } from "@/lib/pricing";
 import type { DishMode, MenuItem, StoreSettings } from "@/types";
 import { CutoffCountdownBanner } from "./CutoffCountdownBanner";
@@ -29,6 +30,11 @@ export function StorefrontClient({
   });
   const { totalItemsCount, totalRtcPouches, totalRtePouches, subtotal } = useCart();
   const [filter, setFilter] = useState<CatalogFilter>("all");
+  const [trackedCount, setTrackedCount] = useState(0);
+
+  useEffect(() => {
+    setTrackedCount(loadSavedTrackedOrders().length);
+  }, []);
 
   const forcedMode: DishMode | null = filter === "all" ? null : filter;
 
@@ -37,7 +43,7 @@ export function StorefrontClient({
       <main className="mx-auto flex max-w-2xl flex-col gap-4 px-4 py-4">
         {/* Editable Brand Header + Silangan Schedule Pill */}
         <header className="space-y-3 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <p className="truncate text-[11px] font-bold uppercase tracking-wide text-[#0F8A5F]">
                 {settings.barangay}
@@ -48,18 +54,34 @@ export function StorefrontClient({
               <p className="mt-0.5 line-clamp-1 text-xs text-[#525B56]">{settings.tagline}</p>
             </div>
 
-            <Link
-              href="/checkout"
-              aria-label={`Open basket with ${totalItemsCount} items`}
-              className="relative inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#FCEEE8] text-[#C24914] transition hover:bg-[#C24914] hover:text-white"
-            >
-              <ShoppingBag className="h-5 w-5" />
-              {totalItemsCount > 0 && (
-                <span className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#C24914] px-1 text-[11px] font-extrabold text-white ring-2 ring-white tabular-nums">
-                  {totalItemsCount}
-                </span>
-              )}
-            </Link>
+            <div className="flex shrink-0 items-center gap-2">
+              <Link
+                href="/track"
+                aria-label="Track your orders"
+                className="relative inline-flex h-12 items-center justify-center gap-1.5 rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3 text-xs font-extrabold text-[#1F2421] transition hover:border-[#0F8A5F] hover:text-[#0F8A5F]"
+              >
+                <PackageSearch className="h-4 w-4 text-[#0F8A5F]" />
+                <span className="hidden sm:inline">Track</span>
+                {trackedCount > 0 && (
+                  <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[#0F8A5F] px-1 text-[10px] font-extrabold text-white tabular-nums">
+                    {trackedCount}
+                  </span>
+                )}
+              </Link>
+
+              <Link
+                href="/checkout"
+                aria-label={`Open basket with ${totalItemsCount} items`}
+                className="relative inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#FCEEE8] text-[#C24914] transition hover:bg-[#C24914] hover:text-white"
+              >
+                <ShoppingBag className="h-5 w-5" />
+                {totalItemsCount > 0 && (
+                  <span className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#C24914] px-1 text-[11px] font-extrabold text-white ring-2 ring-white tabular-nums">
+                    {totalItemsCount}
+                  </span>
+                )}
+              </Link>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-[#0F8A5F] px-3.5 py-2 text-xs font-bold text-white tabular-nums">

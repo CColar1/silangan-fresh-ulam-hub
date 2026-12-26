@@ -12,6 +12,7 @@ import {
   LogIn,
   MapPin,
   Minus,
+  PackageSearch,
   Plus,
   QrCode,
   ShieldCheck,
@@ -19,10 +20,12 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
+import type { User } from "firebase/auth";
 import { doc, serverTimestamp, updateDoc } from "firebase/firestore";
 import { getDownloadURL, ref, uploadBytesResumable } from "firebase/storage";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useCart } from "@/components/cart/CartProvider";
+import { CheckoutAccountChoiceModal } from "@/components/checkout/CheckoutAccountChoiceModal";
 import {
   inferSilanganWaveFromLocation,
   ShareLocationField,
@@ -36,6 +39,7 @@ import {
 } from "@/lib/checkout-deeplink";
 import { getFirebaseServices } from "@/lib/firebase/client";
 import { COLLECTIONS, STORAGE_PATHS } from "@/lib/firebase/collections";
+import { buildTrackingPath, saveTrackedOrder } from "@/lib/guest-tracking";
 import { computeRtcUnitPricing, formatPhp } from "@/lib/pricing";
 import { getActiveCutoffSchedule } from "@/lib/time";
 import type {
@@ -48,6 +52,8 @@ import type {
 
 interface CreatedOrderReceipt {
   orderId: string;
+  trackingToken?: string;
+  isGuest: boolean;
   subtotal: number;
   paymentMethod: PaymentMethod;
   deliveryDate: string;
@@ -93,10 +99,13 @@ export function CheckoutClient({
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("qrph");
 
   const [copiedAmount, setCopiedAmount] = useState(false);
+  const [copiedTrackLink, setCopiedTrackLink] = useState(false);
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [refNumberHint, setRefNumberHint] = useState("");
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [submitting, setSubmitting] = useState(false);
+  const [showAccountChoice, setShowAccountChoice] = useState(false);
+  const [choiceError, setChoiceError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deepLinkNotice, setDeepLinkNotice] = useState<string | null>(null);
   const [createdOrder, setCreatedOrder] = useState<CreatedOrderReceipt | null>(null);
@@ -261,27 +270,41 @@ export function CheckoutClient({
     setReceiptFile(file);
   }
 
-  async function handleSubmitOrder(e: FormEvent) {
-    e.preventDefault();
+  function validateCheckoutForm(): boolean {
     setError(null);
 
     if (items.length === 0) {
       setError("Your basket is empty.");
-      return;
+      return false;
     }
-    const hasLocationOrAddress = Boolean(location) || (Boolean(houseAddress.trim()) && Boolean(subdivision));
+    const hasLocationOrAddress =
+      Boolean(location) || (Boolean(houseAddress.trim()) && Boolean(subdivision));
     if (!name.trim() || !phone.trim() || !hasLocationOrAddress || !assignedZone) {
       setError(
         "Please enter your name, mobile number, and share your GPS location (or enter your Barangay Silangan address)."
       );
-      return;
+      return false;
     }
     if (paymentMethod === "qrph" && !receiptFile) {
       setError("Please attach your QR Ph payment screenshot before placing your order.");
-      return;
+      return false;
     }
+    return true;
+  }
+
+  async function executeOrderSubmission(options: {
+    guestCheckout: boolean;
+    overrideUser?: User | null;
+  }) {
+    if (!assignedZone) return;
+    const activeUser = options.overrideUser !== undefined ? options.overrideUser : user;
+    const itemsSummary = items.map(
+      (i) => `${i.qty}× ${i.mode.toUpperCase()} ${i.dishName}`
+    );
 
     setSubmitting(true);
+    setShowAccountChoice(false);
+    setChoiceError(null);
     setUploadProgress(5);
 
     try {
@@ -291,8 +314,22 @@ export function CheckoutClient({
         setUploadProgress(65);
         await new Promise((r) => window.setTimeout(r, 400));
         setUploadProgress(100);
+        const demoOrderId = `DEMO-${Date.now().toString(36).toUpperCase()}`;
+        saveTrackedOrder({
+          orderId: demoOrderId,
+          subtotal,
+          paymentMethod,
+          deliveryDate: schedule.deliveryDate,
+          zone: assignedZone.id,
+          deliveryWindow: assignedZone.window,
+          itemsSummary,
+          isGuest: true,
+          isDemo: true,
+          createdAt: new Date().toISOString(),
+        });
         setCreatedOrder({
-          orderId: `DEMO-${Date.now().toString(36).toUpperCase()}`,
+          orderId: demoOrderId,
+          isGuest: true,
           subtotal,
           paymentMethod,
           deliveryDate: schedule.deliveryDate,
@@ -304,26 +341,22 @@ export function CheckoutClient({
         return;
       }
 
-      if (!user) {
-        setError(
-          paymentMethod === "cod"
-            ? "Please sign in with Google above so we can link your COD order to your account."
-            : "Please sign in with Google above so we can link your order and receipt to your account."
-        );
-        setSubmitting(false);
-        return;
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      let idToken: string | null = null;
+      if (!options.guestCheckout && activeUser) {
+        idToken = await activeUser.getIdToken(true);
+        headers.Authorization = `Bearer ${idToken}`;
       }
 
       // 1. Create order atomically via trusted server API route
-      const idToken = await user.getIdToken(true);
       const response = await fetch("/api/orders", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${idToken}`,
-        },
+        headers,
         body: JSON.stringify({
           paymentMethod,
+          guestCheckout: options.guestCheckout || !activeUser,
           customer: {
             name: name.trim(),
             phone: phone.trim(),
@@ -344,6 +377,8 @@ export function CheckoutClient({
 
       const payload = (await response.json()) as {
         orderId?: string;
+        trackingToken?: string;
+        isGuest?: boolean;
         subtotal?: number;
         paymentMethod?: PaymentMethod;
         deliveryDate?: string;
@@ -357,17 +392,38 @@ export function CheckoutClient({
       }
 
       const orderId = payload.orderId;
+      const trackingToken = payload.trackingToken;
+      const isGuestOrder = Boolean(payload.isGuest ?? (options.guestCheckout || !activeUser));
+      const finalSubtotal = payload.subtotal ?? subtotal;
+      const finalDeliveryDate = payload.deliveryDate ?? "";
+      const finalZone = payload.zone ?? assignedZone.id;
+      const finalWindow = payload.deliveryWindow ?? assignedZone.window;
+
+      saveTrackedOrder({
+        orderId,
+        trackingToken,
+        subtotal: finalSubtotal,
+        paymentMethod,
+        deliveryDate: finalDeliveryDate,
+        zone: finalZone,
+        deliveryWindow: finalWindow,
+        itemsSummary,
+        isGuest: isGuestOrder,
+        createdAt: new Date().toISOString(),
+      });
 
       // Cash on Delivery (COD): skip receipt upload & OCR
       if (paymentMethod === "cod") {
         setUploadProgress(100);
         setCreatedOrder({
           orderId,
-          subtotal: payload.subtotal ?? subtotal,
+          trackingToken,
+          isGuest: isGuestOrder,
+          subtotal: finalSubtotal,
           paymentMethod: "cod",
-          deliveryDate: payload.deliveryDate ?? "",
-          zone: payload.zone ?? assignedZone.id,
-          deliveryWindow: payload.deliveryWindow ?? assignedZone.window,
+          deliveryDate: finalDeliveryDate,
+          zone: finalZone,
+          deliveryWindow: finalWindow,
           receiptUploaded: false,
         });
         clearCart();
@@ -376,9 +432,9 @@ export function CheckoutClient({
 
       setUploadProgress(35);
 
-      // 2. Best-effort upload to Firebase Storage (skipped gracefully if bucket is unprovisioned on Starter Tier)
+      // 2. Best-effort upload to Firebase Storage (signed-in users only; guests use server OCR directly)
       let downloadUrl = "";
-      if (receiptFile) {
+      if (receiptFile && !isGuestOrder && activeUser) {
         try {
           const { db, storage } = getFirebaseServices();
           const ext = receiptFile.name.split(".").pop()?.toLowerCase() || "jpg";
@@ -420,7 +476,7 @@ export function CheckoutClient({
         }
       }
 
-      // 3. Call secured server-side Hybrid OCR (Tesseract.js -> Gemini Flash-Lite fallback)
+      // 3. Call secured server-side Hybrid OCR (accepts Bearer ID token OR guest trackingToken)
       setUploadProgress(85);
       let ocrOk = false;
       if (receiptFile) {
@@ -429,13 +485,14 @@ export function CheckoutClient({
         if (refNumberHint.trim()) {
           ocrForm.append("refNumberHint", refNumberHint.trim());
         }
+        if (trackingToken && !idToken) {
+          ocrForm.append("trackingToken", trackingToken);
+        }
         ocrForm.append("receipt", receiptFile);
 
         const ocrResponse = await fetch("/api/ocr/verify", {
           method: "POST",
-          headers: {
-            Authorization: `Bearer ${idToken}`,
-          },
+          headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
           body: ocrForm,
         });
         ocrOk = ocrResponse.ok;
@@ -444,11 +501,13 @@ export function CheckoutClient({
 
       setCreatedOrder({
         orderId,
-        subtotal: payload.subtotal ?? subtotal,
+        trackingToken,
+        isGuest: isGuestOrder,
+        subtotal: finalSubtotal,
         paymentMethod: "qrph",
-        deliveryDate: payload.deliveryDate ?? "",
-        zone: payload.zone ?? assignedZone.id,
-        deliveryWindow: payload.deliveryWindow ?? assignedZone.window,
+        deliveryDate: finalDeliveryDate,
+        zone: finalZone,
+        deliveryWindow: finalWindow,
         receiptUploaded: ocrOk || Boolean(downloadUrl),
       });
       clearCart();
@@ -459,8 +518,53 @@ export function CheckoutClient({
     }
   }
 
+  async function handleSubmitOrder(e: FormEvent) {
+    e.preventDefault();
+    if (!validateCheckoutForm()) return;
+
+    // Ask unsigned-in customers whether to sign in to track across devices or continue as guest
+    if (configured && !isDemoMode && !user) {
+      setChoiceError(null);
+      setShowAccountChoice(true);
+      return;
+    }
+
+    await executeOrderSubmission({ guestCheckout: !user });
+  }
+
+  async function handleSignInAndComplete() {
+    setChoiceError(null);
+    setSubmitting(true);
+    try {
+      const signedInUser = await signInWithGoogle();
+      if (!signedInUser) {
+        setChoiceError("Google sign-in did not complete. You can try again or continue as guest.");
+        setSubmitting(false);
+        return;
+      }
+      await executeOrderSubmission({ guestCheckout: false, overrideUser: signedInUser });
+    } catch {
+      setChoiceError("Google sign-in was cancelled. You can retry or complete as a guest.");
+      setSubmitting(false);
+    }
+  }
+
+  async function handleCopyTrackLink(orderId: string, trackingToken?: string) {
+    try {
+      const path = buildTrackingPath(orderId, trackingToken);
+      const fullUrl =
+        typeof window !== "undefined" ? `${window.location.origin}${path}` : path;
+      await navigator.clipboard.writeText(fullUrl);
+      setCopiedTrackLink(true);
+      window.setTimeout(() => setCopiedTrackLink(false), 2500);
+    } catch {
+      // Ignore clipboard failure
+    }
+  }
+
   if (createdOrder) {
     const isCod = createdOrder.paymentMethod === "cod";
+    const trackHref = buildTrackingPath(createdOrder.orderId, createdOrder.trackingToken);
     return (
       <main className="mx-auto max-w-2xl px-4 py-8">
         <section className="space-y-4 rounded-2xl border border-[#0F8A5F]/30 bg-white p-6 text-center shadow-xs">
@@ -474,6 +578,7 @@ export function CheckoutClient({
             </h1>
             <p className="mt-1 text-xs font-semibold text-[#525B56] tabular-nums">
               Ref: {createdOrder.orderId}
+              {createdOrder.isGuest ? " • Guest Order" : ""}
             </p>
           </div>
 
@@ -520,12 +625,44 @@ export function CheckoutClient({
             )}
           </p>
 
-          <Link
-            href="/"
-            className="inline-flex min-h-12 w-full items-center justify-center rounded-xl bg-[#0F8A5F] px-4 py-3 text-sm font-bold text-white"
-          >
-            Back to Storefront
-          </Link>
+          <div className="space-y-2 pt-1">
+            <Link
+              href={trackHref}
+              className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#0F8A5F] px-4 py-3 text-sm font-extrabold text-white transition hover:bg-[#0B6F4C]"
+            >
+              <PackageSearch className="h-4 w-4" />
+              Track Live Order Status
+            </Link>
+
+            {createdOrder.trackingToken && (
+              <button
+                type="button"
+                onClick={() =>
+                  void handleCopyTrackLink(createdOrder.orderId, createdOrder.trackingToken)
+                }
+                className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-4 py-2.5 text-xs font-bold text-[#1F2421] transition hover:border-[#0F8A5F]"
+              >
+                {copiedTrackLink ? (
+                  <>
+                    <Check className="h-4 w-4 text-[#0F8A5F]" />
+                    Tracking Link Copied! Save it to check anytime
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-4 w-4 text-[#525B56]" />
+                    Copy Personal Order Tracking Link
+                  </>
+                )}
+              </button>
+            )}
+
+            <Link
+              href="/"
+              className="inline-flex min-h-10 w-full items-center justify-center rounded-xl px-4 py-2 text-xs font-bold text-[#525B56] hover:text-[#1F2421]"
+            >
+              Back to Storefront
+            </Link>
+          </div>
         </section>
       </main>
     );
@@ -689,7 +826,7 @@ export function CheckoutClient({
                 className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#0F8A5F]/30 bg-[#E8F6F0] px-4 py-2 text-xs font-bold text-[#0F8A5F]"
               >
                 <LogIn className="h-4 w-4" />
-                Sign in with Google to place order
+                Optional: Sign in with Google (or checkout as guest below)
               </button>
             )}
 
@@ -1006,6 +1143,14 @@ export function CheckoutClient({
           </button>
         </form>
       )}
+      <CheckoutAccountChoiceModal
+        open={showAccountChoice}
+        busy={submitting}
+        error={choiceError}
+        onClose={() => setShowAccountChoice(false)}
+        onSignInAndComplete={() => void handleSignInAndComplete()}
+        onContinueAsGuest={() => void executeOrderSubmission({ guestCheckout: true })}
+      />
     </main>
   );
 }

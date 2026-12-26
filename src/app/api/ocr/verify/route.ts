@@ -6,6 +6,7 @@ import { COLLECTIONS, DOC_IDS } from "@/lib/firebase/collections";
 import { evaluateOcrResult, normalizeRefNumber } from "@/lib/ocr-logic";
 import { parseReceiptText, type ParsedReceiptFields } from "@/lib/receipt-text-parser";
 import { checkRateLimit, getClientIp, jsonNoStore, verifySameOrigin } from "@/lib/security";
+import { verifyTrackingToken } from "@/lib/tracking-token";
 import type { OcrProvider, StoreSettings } from "@/types";
 
 export const runtime = "nodejs";
@@ -142,39 +143,11 @@ export async function POST(request: Request) {
       );
     }
 
-    // 3. Require valid, non-revoked Firebase Auth Bearer ID token
-    const authHeader = request.headers.get("authorization") ?? "";
-    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    if (!token || token.length > 8192) {
-      return jsonNoStore({ error: "Sign in is required to verify a receipt." }, 401);
-    }
-
-    const { db, storage } = getFirebaseAdmin();
-    let decoded;
-    try {
-      decoded = await verifyFirebaseIdToken(token);
-    } catch (err) {
-      console.warn(
-        "[POST /api/ocr/verify] ID token verification failed:",
-        err instanceof Error ? err.message : "unknown"
-      );
-      return jsonNoStore({ error: "Authentication expired. Please sign in again." }, 401);
-    }
-
-    // 4. Per-UID rate limit (10 requests / 10 min)
-    const uidLimit = checkRateLimit(`ocr:uid:${decoded.uid}`, 10, 10 * 60 * 1000);
-    if (!uidLimit.allowed) {
-      return jsonNoStore(
-        { error: "Receipt verification rate limit reached. Please try again shortly." },
-        429,
-        { "Retry-After": String(uidLimit.retryAfterSec) }
-      );
-    }
-
-    // 5. Parse multipart form-data (orderId, optional refNumberHint, receipt file)
+    // 3. Parse multipart form-data first so we can authorize via Bearer ID token OR guest trackingToken
     const formData = await request.formData();
     const orderId = String(formData.get("orderId") ?? "").trim();
     const refNumberHint = String(formData.get("refNumberHint") ?? "").trim().slice(0, 60);
+    const trackingToken = String(formData.get("trackingToken") ?? "").trim();
     const receiptFile = formData.get("receipt");
 
     if (!orderId || orderId.length > 100 || !/^[A-Za-z0-9_-]+$/.test(orderId)) {
@@ -191,7 +164,12 @@ export async function POST(request: Request) {
       return jsonNoStore({ error: "Receipt image must be smaller than 5 MB." }, 413);
     }
 
-    // 6. Verify order exists and caller owns it (or is admin)
+    const authHeader = request.headers.get("authorization") ?? "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+
+    const { db, storage } = getFirebaseAdmin();
+
+    // 4. Verify order exists and caller owns it (Firebase user, admin, or valid guest trackingToken)
     const orderRef = db.collection(COLLECTIONS.ORDERS).doc(orderId);
     const orderSnap = await orderRef.get();
     if (!orderSnap.exists) {
@@ -199,14 +177,47 @@ export async function POST(request: Request) {
     }
 
     const order = orderSnap.data()!;
-    let isAdminClaim = decoded.email === "colarchrslie@gmail.com" && decoded.email_verified === true;
-    if (!isAdminClaim) {
-      const userDoc = await db.collection(COLLECTIONS.USERS).doc(decoded.uid).get();
-      const userData = userDoc.exists ? userDoc.data() : null;
-      isAdminClaim = userData?.active === true && userData?.role === "admin";
+    let isAdminClaim = false;
+    let rateLimitActorKey = `guest:${orderId}`;
+
+    if (token && token.length <= 8192) {
+      let decoded;
+      try {
+        decoded = await verifyFirebaseIdToken(token);
+      } catch (err) {
+        console.warn(
+          "[POST /api/ocr/verify] ID token verification failed:",
+          err instanceof Error ? err.message : "unknown"
+        );
+        return jsonNoStore({ error: "Authentication expired. Please sign in again." }, 401);
+      }
+      rateLimitActorKey = `uid:${decoded.uid}`;
+      isAdminClaim = decoded.email === "colarchrslie@gmail.com" && decoded.email_verified === true;
+      if (!isAdminClaim) {
+        const userDoc = await db.collection(COLLECTIONS.USERS).doc(decoded.uid).get();
+        const userData = userDoc.exists ? userDoc.data() : null;
+        isAdminClaim = userData?.active === true && userData?.role === "admin";
+      }
+      if (order.customerUid !== decoded.uid && !isAdminClaim) {
+        return jsonNoStore({ error: "Not authorized to verify this order." }, 403);
+      }
+    } else if (
+      trackingToken &&
+      verifyTrackingToken(trackingToken, order.trackingTokenHash as string | undefined)
+    ) {
+      rateLimitActorKey = `guest:${orderId}`;
+    } else {
+      return jsonNoStore({ error: "Sign in or a valid order tracking token is required to verify a receipt." }, 401);
     }
-    if (order.customerUid !== decoded.uid && !isAdminClaim) {
-      return jsonNoStore({ error: "Not authorized to verify this order." }, 403);
+
+    // 5. Per-actor rate limit (10 requests / 10 min)
+    const uidLimit = checkRateLimit(`ocr:${rateLimitActorKey}`, 10, 10 * 60 * 1000);
+    if (!uidLimit.allowed) {
+      return jsonNoStore(
+        { error: "Receipt verification rate limit reached. Please try again shortly." },
+        429,
+        { "Retry-After": String(uidLimit.retryAfterSec) }
+      );
     }
 
     if (

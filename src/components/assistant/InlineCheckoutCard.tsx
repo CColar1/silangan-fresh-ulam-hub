@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import Link from "next/link";
 import {
   Banknote,
   Check,
@@ -10,6 +11,7 @@ import {
   LogIn,
   MapPin,
   Minus,
+  PackageSearch,
   Plus,
   QrCode,
   ShieldCheck,
@@ -17,10 +19,12 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
+import type { User } from "firebase/auth";
 import { doc, serverTimestamp, updateDoc } from "firebase/firestore";
 import { getDownloadURL, ref, uploadBytesResumable } from "firebase/storage";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useCart } from "@/components/cart/CartProvider";
+import { CheckoutAccountChoiceModal } from "@/components/checkout/CheckoutAccountChoiceModal";
 import {
   inferSilanganWaveFromLocation,
   ShareLocationField,
@@ -28,6 +32,7 @@ import {
 import { useStorefrontData } from "@/hooks/useStorefrontData";
 import { getFirebaseServices } from "@/lib/firebase/client";
 import { COLLECTIONS, STORAGE_PATHS } from "@/lib/firebase/collections";
+import { buildTrackingPath, saveTrackedOrder } from "@/lib/guest-tracking";
 import { formatPhp } from "@/lib/pricing";
 import { getActiveCutoffSchedule } from "@/lib/time";
 import type { CustomerLocationPin, DeliveryZoneId, PaymentMethod } from "@/types";
@@ -40,6 +45,8 @@ export interface InlineCheckoutCardProps {
 
 interface CompletedOrderSummary {
   orderId: string;
+  trackingToken?: string;
+  isGuest: boolean;
   subtotal: number;
   paymentMethod: PaymentMethod;
   deliveryDate: string;
@@ -105,6 +112,8 @@ export function InlineCheckoutCard({
   const [copiedAmount, setCopiedAmount] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  const [showAccountChoice, setShowAccountChoice] = useState(false);
+  const [choiceError, setChoiceError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [completedOrder, setCompletedOrder] = useState<CompletedOrderSummary | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -196,13 +205,11 @@ export function InlineCheckoutCard({
     setReceiptFile(file);
   }
 
-  async function handleSubmitOrder(e: FormEvent) {
-    e.preventDefault();
+  function validateInlineForm(): boolean {
     setError(null);
-
     if (items.length === 0) {
       setError("Your basket is empty—tap Add to Basket on any dish first.");
-      return;
+      return false;
     }
     const hasLocationOrAddress =
       Boolean(location) || (Boolean(houseAddress.trim()) && Boolean(subdivision));
@@ -210,14 +217,28 @@ export function InlineCheckoutCard({
       setError(
         "Please enter your name, mobile number, and tap Share My Current Location (or enter your Barangay Silangan address)."
       );
-      return;
+      return false;
     }
     if (paymentMethod === "qrph" && !receiptFile) {
       setError("Please upload your QR Ph payment screenshot before placing your order.");
-      return;
+      return false;
     }
+    return true;
+  }
+
+  async function executeInlineOrder(options: {
+    guestCheckout: boolean;
+    overrideUser?: User | null;
+  }) {
+    if (!assignedZone) return;
+    const activeUser = options.overrideUser !== undefined ? options.overrideUser : user;
+    const itemsSummary = items.map(
+      (i) => `${i.qty}× ${i.mode.toUpperCase()} ${i.dishName}`
+    );
 
     setSubmitting(true);
+    setShowAccountChoice(false);
+    setChoiceError(null);
     setUploadProgress(10);
 
     try {
@@ -227,8 +248,22 @@ export function InlineCheckoutCard({
         setUploadProgress(65);
         await new Promise((r) => window.setTimeout(r, 450));
         setUploadProgress(100);
+        const demoId = `DEMO-${Date.now().toString(36).toUpperCase()}`;
+        saveTrackedOrder({
+          orderId: demoId,
+          subtotal,
+          paymentMethod,
+          deliveryDate: schedule.deliveryDate,
+          zone: assignedZone.id,
+          deliveryWindow: assignedZone.window,
+          itemsSummary,
+          isGuest: true,
+          isDemo: true,
+          createdAt: new Date().toISOString(),
+        });
         setCompletedOrder({
-          orderId: `DEMO-${Date.now().toString(36).toUpperCase()}`,
+          orderId: demoId,
+          isGuest: true,
           subtotal,
           paymentMethod,
           deliveryDate: schedule.deliveryDate,
@@ -240,26 +275,22 @@ export function InlineCheckoutCard({
         return;
       }
 
-      if (!user) {
-        setError(
-          paymentMethod === "cod"
-            ? "Please sign in with Google below so we can link your COD order."
-            : "Please sign in with Google below so we can link your order and receipt."
-        );
-        setSubmitting(false);
-        return;
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      let idToken: string | null = null;
+      if (!options.guestCheckout && activeUser) {
+        idToken = await activeUser.getIdToken(true);
+        headers.Authorization = `Bearer ${idToken}`;
       }
 
       // 1. Atomic order creation via /api/orders
-      const idToken = await user.getIdToken(true);
       const response = await fetch("/api/orders", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${idToken}`,
-        },
+        headers,
         body: JSON.stringify({
           paymentMethod,
+          guestCheckout: options.guestCheckout || !activeUser,
           customer: {
             name: name.trim(),
             phone: phone.trim(),
@@ -280,6 +311,8 @@ export function InlineCheckoutCard({
 
       const payload = (await response.json()) as {
         orderId?: string;
+        trackingToken?: string;
+        isGuest?: boolean;
         subtotal?: number;
         paymentMethod?: PaymentMethod;
         deliveryDate?: string;
@@ -293,16 +326,37 @@ export function InlineCheckoutCard({
       }
 
       const orderId = payload.orderId;
+      const trackingToken = payload.trackingToken;
+      const isGuestOrder = Boolean(payload.isGuest ?? (options.guestCheckout || !activeUser));
+      const finalSubtotal = payload.subtotal ?? subtotal;
+      const finalDeliveryDate = payload.deliveryDate ?? "";
+      const finalZone = payload.zone ?? assignedZone.id;
+      const finalWindow = payload.deliveryWindow ?? assignedZone.window;
+
+      saveTrackedOrder({
+        orderId,
+        trackingToken,
+        subtotal: finalSubtotal,
+        paymentMethod,
+        deliveryDate: finalDeliveryDate,
+        zone: finalZone,
+        deliveryWindow: finalWindow,
+        itemsSummary,
+        isGuest: isGuestOrder,
+        createdAt: new Date().toISOString(),
+      });
 
       if (paymentMethod === "cod") {
         setUploadProgress(100);
         setCompletedOrder({
           orderId,
-          subtotal: payload.subtotal ?? subtotal,
+          trackingToken,
+          isGuest: isGuestOrder,
+          subtotal: finalSubtotal,
           paymentMethod: "cod",
-          deliveryDate: payload.deliveryDate ?? "",
-          zone: payload.zone ?? assignedZone.id,
-          deliveryWindow: payload.deliveryWindow ?? assignedZone.window,
+          deliveryDate: finalDeliveryDate,
+          zone: finalZone,
+          deliveryWindow: finalWindow,
           isDemo: false,
         });
         clearCart();
@@ -311,8 +365,8 @@ export function InlineCheckoutCard({
 
       setUploadProgress(40);
 
-      // 2. Best-effort receipt upload to Firebase Storage
-      if (receiptFile) {
+      // 2. Best-effort receipt upload to Firebase Storage (signed-in users)
+      if (receiptFile && !isGuestOrder && activeUser) {
         try {
           const { db, storage } = getFirebaseServices();
           const ext = receiptFile.name.split(".").pop()?.toLowerCase() || "jpg";
@@ -361,13 +415,14 @@ export function InlineCheckoutCard({
         if (refNumberHint.trim()) {
           ocrForm.append("refNumberHint", refNumberHint.trim());
         }
+        if (trackingToken && !idToken) {
+          ocrForm.append("trackingToken", trackingToken);
+        }
         ocrForm.append("receipt", receiptFile);
 
         await fetch("/api/ocr/verify", {
           method: "POST",
-          headers: {
-            Authorization: `Bearer ${idToken}`,
-          },
+          headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
           body: ocrForm,
         });
       }
@@ -375,11 +430,13 @@ export function InlineCheckoutCard({
       setUploadProgress(100);
       setCompletedOrder({
         orderId,
-        subtotal: payload.subtotal ?? subtotal,
+        trackingToken,
+        isGuest: isGuestOrder,
+        subtotal: finalSubtotal,
         paymentMethod: "qrph",
-        deliveryDate: payload.deliveryDate ?? "",
-        zone: payload.zone ?? assignedZone.id,
-        deliveryWindow: payload.deliveryWindow ?? assignedZone.window,
+        deliveryDate: finalDeliveryDate,
+        zone: finalZone,
+        deliveryWindow: finalWindow,
         isDemo: false,
       });
       clearCart();
@@ -390,8 +447,39 @@ export function InlineCheckoutCard({
     }
   }
 
+  async function handleSubmitOrder(e: FormEvent) {
+    e.preventDefault();
+    if (!validateInlineForm()) return;
+
+    if (configured && !isDemoMode && !user) {
+      setChoiceError(null);
+      setShowAccountChoice(true);
+      return;
+    }
+
+    await executeInlineOrder({ guestCheckout: !user });
+  }
+
+  async function handleSignInAndComplete() {
+    setChoiceError(null);
+    setSubmitting(true);
+    try {
+      const signedInUser = await signInWithGoogle();
+      if (!signedInUser) {
+        setChoiceError("Google sign-in did not complete. Retry or continue as guest.");
+        setSubmitting(false);
+        return;
+      }
+      await executeInlineOrder({ guestCheckout: false, overrideUser: signedInUser });
+    } catch {
+      setChoiceError("Google sign-in was cancelled. Retry or continue as guest.");
+      setSubmitting(false);
+    }
+  }
+
   if (completedOrder) {
     const isCod = completedOrder.paymentMethod === "cod";
+    const trackHref = buildTrackingPath(completedOrder.orderId, completedOrder.trackingToken);
     return (
       <div className="my-2 rounded-2xl border border-[#0F8A5F]/30 bg-[#E8F6F0]/60 p-4 text-[#1F2421]">
         <div className="flex items-start gap-3">
@@ -410,6 +498,7 @@ export function InlineCheckoutCard({
               <h3 className="text-base font-extrabold text-[#1F2421]">Salamat! Order Received</h3>
               <p className="text-xs font-semibold text-[#525B56] tabular-nums">
                 Ref: {completedOrder.orderId}
+                {completedOrder.isGuest ? " • Guest" : ""}
               </p>
             </div>
             <div className="space-y-1 rounded-xl bg-white p-3 text-xs">
@@ -439,6 +528,13 @@ export function InlineCheckoutCard({
                 ? `Prepare exact cash of ${formatPhp(completedOrder.subtotal)} for our rider during your morning delivery wave.`
                 : "Our automated verifier will confirm your QR Ph screenshot and queue your order for the 3:00 AM palengke prep run."}
             </p>
+            <Link
+              href={trackHref}
+              className="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-[#0F8A5F] px-3 py-2 text-xs font-extrabold text-white"
+            >
+              <PackageSearch className="h-3.5 w-3.5" />
+              Track Live Order Status
+            </Link>
           </div>
         </div>
       </div>
@@ -868,6 +964,14 @@ export function InlineCheckoutCard({
           </button>
         </>
       )}
+      <CheckoutAccountChoiceModal
+        open={showAccountChoice}
+        busy={submitting}
+        error={choiceError}
+        onClose={() => setShowAccountChoice(false)}
+        onSignInAndComplete={() => void handleSignInAndComplete()}
+        onContinueAsGuest={() => void executeInlineOrder({ guestCheckout: true })}
+      />
     </form>
   );
 }

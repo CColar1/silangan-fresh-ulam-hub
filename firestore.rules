@@ -425,12 +425,14 @@ service cloud.firestore {
           'editableUntil', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'customerUid', 'deliveryDate', 'customer', 'zone', 'deliveryWindow',
-          'items', 'subtotal', 'payment', 'fulfillmentStatus', 'delivery',
-          'editableUntil', 'createdAt', 'updatedAt'
+          'id', 'customerUid', 'isGuest', 'trackingTokenHash', 'deliveryDate',
+          'customer', 'zone', 'deliveryWindow', 'items', 'subtotal', 'payment',
+          'fulfillmentStatus', 'delivery', 'editableUntil', 'createdAt', 'updatedAt'
         ])
         && isNonEmptyString(data.id, 100)
         && isNonEmptyString(data.customerUid, 128)
+        && (!('isGuest' in data) || data.isGuest is bool)
+        && isOptionalString(data, 'trackingTokenHash', 128)
         && isValidYmdDate(data.deliveryDate)
         && isValidOrderCustomer(data.customer)
         && data.zone in ['east', 'west']
@@ -674,7 +676,7 @@ service cloud.firestore {
         && request.resource.data.id == orderId;
 
       allow update: if isValidOrder(request.resource.data)
-        && areImmutableFieldsUnchanged(['id', 'customerUid', 'createdAt'])
+        && areImmutableFieldsUnchanged(['id', 'customerUid', 'isGuest', 'trackingTokenHash', 'createdAt'])
         && (
           isAdmin()
           || (
