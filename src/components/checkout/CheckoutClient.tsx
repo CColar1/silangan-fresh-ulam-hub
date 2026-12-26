@@ -76,7 +76,15 @@ export function CheckoutClient({
     initialSettings,
     initialMenuItems,
   });
-  const { user, profile, configured, signInWithGoogle, saveCustomerProfile } = useAuth();
+  const {
+    user,
+    profile,
+    hasPasswordProvider,
+    configured,
+    signInWithGoogle,
+    sendPasswordReset,
+    saveCustomerProfile,
+  } = useAuth();
   const {
     items,
     subtotal,
@@ -112,6 +120,9 @@ export function CheckoutClient({
   const [error, setError] = useState<string | null>(null);
   const [deepLinkNotice, setDeepLinkNotice] = useState<string | null>(null);
   const [createdOrder, setCreatedOrder] = useState<CreatedOrderReceipt | null>(null);
+  const [pwSetupBusy, setPwSetupBusy] = useState(false);
+  const [pwSetupSent, setPwSetupSent] = useState(false);
+  const [pwSetupError, setPwSetupError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const deepLinkAppliedRef = useRef(false);
   const prefilledKeyRef = useRef<string | null>(null);
@@ -687,6 +698,52 @@ export function CheckoutClient({
               </>
             )}
           </p>
+
+          {!createdOrder.isGuest && user?.email && !hasPasswordProvider && (
+            <div className="space-y-2 rounded-2xl border border-[#0F8A5F]/25 bg-[#E8F6F0]/60 p-4 text-left">
+              <p className="text-xs font-extrabold text-[#1F2421]">
+                Set up a password for <span className="text-[#0F8A5F]">{user.email}</span>
+              </p>
+              <p className="text-[11px] leading-relaxed text-[#525B56]">
+                Your Google email is now your username. Tap below to email yourself a secure link to
+                set up a password for username &amp; password sign-in.
+              </p>
+              {pwSetupSent ? (
+                <p
+                  role="status"
+                  className="rounded-xl bg-white px-3 py-2 text-xs font-bold text-[#0F8A5F]"
+                >
+                  Password setup email sent to {user.email}! Check your inbox (or Spam folder).
+                </p>
+              ) : (
+                <button
+                  type="button"
+                  disabled={pwSetupBusy}
+                  onClick={async () => {
+                    if (!user.email) return;
+                    setPwSetupError(null);
+                    setPwSetupBusy(true);
+                    try {
+                      await sendPasswordReset(user.email, "/account");
+                      setPwSetupSent(true);
+                    } catch (err) {
+                      setPwSetupError(formatAuthError(err));
+                    } finally {
+                      setPwSetupBusy(false);
+                    }
+                  }}
+                  className="inline-flex min-h-10 w-full items-center justify-center rounded-xl bg-white px-3 text-xs font-extrabold text-[#0F8A5F] ring-1 ring-[#0F8A5F]/30 transition hover:bg-[#0F8A5F] hover:text-white disabled:opacity-55"
+                >
+                  {pwSetupBusy ? "Sending Setup Email…" : "Send Password Setup Email"}
+                </button>
+              )}
+              {pwSetupError && (
+                <p role="alert" className="text-[11px] font-bold text-[#C24914]">
+                  {pwSetupError}
+                </p>
+              )}
+            </div>
+          )}
 
           <div className="space-y-2 pt-1">
             <Link

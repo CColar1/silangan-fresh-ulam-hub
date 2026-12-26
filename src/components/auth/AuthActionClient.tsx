@@ -25,22 +25,22 @@ import { getFirebaseServices, isFirebaseConfigured } from "@/lib/firebase/client
 type ActionPhase = "verifying" | "ready_reset" | "success" | "error";
 
 function resolveSafeContinueHref(raw: string | null): string {
-  if (!raw) return "/admin";
+  if (!raw) return "/account";
   try {
     const parsed = new URL(raw, typeof window !== "undefined" ? window.location.origin : "https://silangan-fresh.cloud.run");
     if (typeof window !== "undefined" && parsed.origin === window.location.origin) {
-      return `${parsed.pathname}${parsed.search}${parsed.hash}` || "/admin";
+      return `${parsed.pathname}${parsed.search}${parsed.hash}` || "/account";
     }
     if (
       parsed.hostname === "silangan-fresh.cloud.run" ||
       parsed.hostname === "silangan-fresh-ulam-hub.vercel.app"
     ) {
-      return `${parsed.pathname}${parsed.search}${parsed.hash}` || "/admin";
+      return `${parsed.pathname}${parsed.search}${parsed.hash}` || "/account";
     }
   } catch {
-    // Fallback to /admin
+    // Fallback to /account
   }
-  return "/admin";
+  return "/account";
 }
 
 function mapActionError(err: unknown): string {
@@ -186,7 +186,7 @@ export function AuthActionClient() {
                 ? "Email Verification"
                 : mode === "recoverEmail"
                   ? "Email Recovery"
-                  : "Reset Your Password"}
+                  : "Set or Reset Password"}
             </h1>
           </div>
         </div>
@@ -197,7 +197,7 @@ export function AuthActionClient() {
             <Lock className="mx-auto h-7 w-7 animate-pulse text-[#0F8A5F]" />
             <p className="text-sm font-bold text-[#1F2421]">Verifying your secure link…</p>
             <p className="text-xs text-[#525B56]">
-              Checking your Silangan Fresh account recovery request.
+              Checking your Silangan Fresh account link.
             </p>
           </div>
         )}
@@ -206,7 +206,7 @@ export function AuthActionClient() {
         {phase === "ready_reset" && (
           <form onSubmit={(e) => void handleSubmitNewPassword(e)} className="space-y-4">
             <div className="rounded-xl bg-[#FAF8F5] px-3.5 py-2.5 text-xs">
-              <p className="font-semibold text-[#525B56]">Resetting password for</p>
+              <p className="font-semibold text-[#525B56]">Username (Email)</p>
               <p className="mt-0.5 font-extrabold text-[#1F2421]">{accountEmail}</p>
             </div>
 

@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { AuthProvider } from "@/components/auth/AuthProvider";
+import { PasswordSetupModal } from "@/components/auth/PasswordSetupModal";
 import { CartProvider } from "@/components/cart/CartProvider";
 import { InAppBrowserBanner } from "@/components/pwa/InAppBrowserBanner";
 import { getServerFirebaseWebConfig } from "@/lib/firebase/server-config";
@@ -61,6 +62,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <CartProvider>
             <InAppBrowserBanner />
             {children}
+            <PasswordSetupModal />
           </CartProvider>
         </AuthProvider>
       </body>

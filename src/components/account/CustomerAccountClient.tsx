@@ -7,8 +7,12 @@ import {
   ArrowLeft,
   Bike,
   CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
   LogIn,
   LogOut,
+  Mail,
   MapPin,
   PackageSearch,
   Phone,
@@ -33,13 +37,29 @@ export function CustomerAccountClient() {
     user,
     profile,
     role,
+    hasPasswordProvider,
     loading,
     configured,
     signInWithGoogle,
+    signInWithEmail,
+    sendPasswordReset,
     saveCustomerProfile,
     signOut,
   } = useAuth();
 
+  // Signed-out Username (Email) & Password login state
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [forgotPasswordMode, setForgotPasswordMode] = useState(false);
+  const [resetEmailSentMsg, setResetEmailSentMsg] = useState<string | null>(null);
+
+  // Signed-in Password setup/reset email state
+  const [pwEmailBusy, setPwEmailBusy] = useState(false);
+  const [pwEmailSent, setPwEmailSent] = useState<string | null>(null);
+  const [pwEmailError, setPwEmailError] = useState<string | null>(null);
+
+  // Profile fields
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [houseAddress, setHouseAddress] = useState("");
@@ -64,6 +84,8 @@ export function CustomerAccountClient() {
       setSubdivision("");
       setLandmarkNotes("");
       setLocation(null);
+      setPwEmailSent(null);
+      setPwEmailError(null);
       return;
     }
 
@@ -95,6 +117,7 @@ export function CustomerAccountClient() {
 
   async function handleGoogleSignIn() {
     setAuthError(null);
+    setResetEmailSentMsg(null);
     setAuthBusy(true);
     try {
       await signInWithGoogle();
@@ -102,6 +125,58 @@ export function CustomerAccountClient() {
       setAuthError(formatAuthError(err));
     } finally {
       setAuthBusy(false);
+    }
+  }
+
+  async function handleEmailPasswordSubmit(e: FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    setResetEmailSentMsg(null);
+
+    const trimmedEmail = loginEmail.trim();
+    if (!trimmedEmail) {
+      setAuthError("Please enter your username (Google email address).");
+      return;
+    }
+
+    setAuthBusy(true);
+    try {
+      if (forgotPasswordMode) {
+        await sendPasswordReset(trimmedEmail, "/account");
+        setResetEmailSentMsg(
+          `Password setup/reset email sent to ${trimmedEmail}. Open the link in your inbox (or Spam folder) to set your password.`
+        );
+      } else {
+        if (!loginPassword) {
+          setAuthError("Please enter your password.");
+          setAuthBusy(false);
+          return;
+        }
+        await signInWithEmail(trimmedEmail, loginPassword);
+      }
+    } catch (err) {
+      setAuthError(formatAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleSendPasswordSetupEmail() {
+    if (!user?.email) return;
+    setPwEmailError(null);
+    setPwEmailSent(null);
+    setPwEmailBusy(true);
+    try {
+      await sendPasswordReset(user.email, "/account");
+      setPwEmailSent(
+        `Email sent to ${user.email}! Open the link in your inbox (or Spam folder) to ${
+          hasPasswordProvider ? "update" : "set up"
+        } your password.`
+      );
+    } catch (err) {
+      setPwEmailError(formatAuthError(err));
+    } finally {
+      setPwEmailBusy(false);
     }
   }
 
@@ -210,45 +285,11 @@ export function CustomerAccountClient() {
                 Sign In or Create Account
               </h1>
               <p className="mt-1 text-xs leading-relaxed text-[#525B56]">
-                Use your Google account for faster 1-tap checkout and live order tracking synced
-                across all your devices.
+                Sign in with Google to set your email as your username (with optional password setup
+                by email), or sign in with your username &amp; password.
               </p>
             </div>
           </div>
-
-          <div className="grid gap-2.5 rounded-2xl bg-[#FAF8F5] p-4 text-xs text-[#1F2421]">
-            <div className="flex items-start gap-2.5">
-              <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#0F8A5F]" />
-              <span>
-                <strong>Faster Repeat Checkout:</strong> Save your mobile number, Barangay Silangan
-                address, and GPS pin once.
-              </span>
-            </div>
-            <div className="flex items-start gap-2.5">
-              <PackageSearch className="mt-0.5 h-4 w-4 shrink-0 text-[#0F8A5F]" />
-              <span>
-                <strong>Synced Live Order History:</strong> Track all your morning deliveries from
-                any phone or browser.
-              </span>
-            </div>
-            <div className="flex items-start gap-2.5">
-              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0F8A5F]" />
-              <span>
-                <strong>Private &amp; Isolated:</strong> Only your account&apos;s orders appear here
-                — never mixed with guest checkouts.
-              </span>
-            </div>
-          </div>
-
-          {authError && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 rounded-xl border border-[#C24914]/30 bg-[#FCEEE8] px-3.5 py-2.5 text-xs font-bold text-[#C24914]"
-            >
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{authError}</span>
-            </div>
-          )}
 
           <button
             type="button"
@@ -259,6 +300,146 @@ export function CustomerAccountClient() {
             <LogIn className="h-4 w-4" />
             {authBusy ? "Opening Google Sign-In…" : "Continue with Google"}
           </button>
+
+          <div className="relative flex items-center">
+            <div className="flex-grow border-t border-[#E7E2D9]" />
+            <span className="mx-3 shrink-0 text-[11px] font-bold uppercase tracking-wide text-[#525B56]">
+              Or Username (Email) &amp; Password
+            </span>
+            <div className="flex-grow border-t border-[#E7E2D9]" />
+          </div>
+
+          <form onSubmit={(e) => void handleEmailPasswordSubmit(e)} className="space-y-3">
+            <div>
+              <label
+                htmlFor="customer-username"
+                className="mb-1 block text-xs font-bold text-[#1F2421]"
+              >
+                Username (Email)
+              </label>
+              <div className="relative">
+                <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#525B56]" />
+                <input
+                  id="customer-username"
+                  type="email"
+                  autoComplete="username"
+                  required
+                  value={loginEmail}
+                  onChange={(e) => setLoginEmail(e.target.value)}
+                  placeholder="you@gmail.com"
+                  className="w-full rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] py-2.5 pl-9 pr-3.5 text-sm outline-none focus:border-[#0F8A5F]"
+                />
+              </div>
+            </div>
+
+            {!forgotPasswordMode && (
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <label
+                    htmlFor="customer-password"
+                    className="block text-xs font-bold text-[#1F2421]"
+                  >
+                    Password
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForgotPasswordMode(true);
+                      setAuthError(null);
+                      setResetEmailSentMsg(null);
+                    }}
+                    className="text-xs font-bold text-[#0F8A5F] hover:underline"
+                  >
+                    Forgot / Set Up Password?
+                  </button>
+                </div>
+                <div className="relative">
+                  <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#525B56]" />
+                  <input
+                    id="customer-password"
+                    type={showLoginPassword ? "text" : "password"}
+                    autoComplete="current-password"
+                    required
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                    placeholder="Enter your password"
+                    className="w-full rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] py-2.5 pl-9 pr-10 text-sm outline-none focus:border-[#0F8A5F]"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showLoginPassword ? "Hide password" : "Show password"}
+                    onClick={() => setShowLoginPassword((prev) => !prev)}
+                    className="absolute right-2.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-[#525B56]"
+                  >
+                    {showLoginPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {authError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border border-[#C24914]/30 bg-[#FCEEE8] px-3.5 py-2.5 text-xs font-bold text-[#C24914]"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{authError}</span>
+              </div>
+            )}
+
+            {resetEmailSentMsg && (
+              <div
+                role="status"
+                className="flex items-start gap-2 rounded-xl border border-[#0F8A5F]/30 bg-[#E8F6F0] px-3.5 py-2.5 text-xs font-bold text-[#0F8A5F]"
+              >
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{resetEmailSentMsg}</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={authBusy}
+              className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border-2 border-[#0F8A5F] bg-white px-4 text-sm font-extrabold text-[#0F8A5F] transition hover:bg-[#E8F6F0] disabled:opacity-55"
+            >
+              {forgotPasswordMode
+                ? authBusy
+                  ? "Sending Email…"
+                  : "Send Password Setup / Reset Email"
+                : authBusy
+                  ? "Signing In…"
+                  : "Sign In with Username & Password"}
+            </button>
+
+            {forgotPasswordMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  setForgotPasswordMode(false);
+                  setAuthError(null);
+                  setResetEmailSentMsg(null);
+                }}
+                className="w-full py-1 text-center text-xs font-bold text-[#525B56] hover:text-[#1F2421]"
+              >
+                ← Back to Password Sign-In
+              </button>
+            )}
+          </form>
+
+          <div className="grid gap-2 rounded-2xl bg-[#FAF8F5] p-3.5 text-xs text-[#1F2421]">
+            <div className="flex items-start gap-2">
+              <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#0F8A5F]" />
+              <span>Save your mobile number, Barangay Silangan address, and GPS pin for 1-tap checkout.</span>
+            </div>
+            <div className="flex items-start gap-2">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0F8A5F]" />
+              <span>Your account orders stay private and synced across devices.</span>
+            </div>
+          </div>
 
           <div className="border-t border-[#E7E2D9] pt-4 text-center">
             <p className="text-xs text-[#525B56]">Prefer not to create an account?</p>
@@ -300,7 +481,7 @@ export function CustomerAccountClient() {
                     )}
                   </div>
                   <p className="truncate text-xs font-medium text-[#525B56]">
-                    {user.email || "Signed-in account"}
+                    Username: <strong className="text-[#1F2421]">{user.email || "Signed-in account"}</strong>
                   </p>
                 </div>
               </div>
@@ -338,6 +519,90 @@ export function CustomerAccountClient() {
               </div>
             )}
           </header>
+
+          {/* Username & Password Login Setup Card */}
+          {user.email && (
+            <section
+              className={`space-y-3 rounded-2xl border p-4 shadow-xs ${
+                hasPasswordProvider
+                  ? "border-[#E7E2D9] bg-white"
+                  : "border-[#0F8A5F]/35 bg-[#E8F6F0]/50"
+              }`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex items-start gap-2.5">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white text-[#0F8A5F] shadow-xs">
+                    <KeyRound className="h-4 w-4" />
+                  </span>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-extrabold text-[#1F2421]">
+                        Username &amp; Password Login
+                      </h2>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                          hasPasswordProvider
+                            ? "bg-[#E8F6F0] text-[#0F8A5F]"
+                            : "bg-[#FCEEE8] text-[#C24914]"
+                        }`}
+                      >
+                        {hasPasswordProvider ? "Password Active" : "Password Not Set"}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-[#525B56]">
+                      Username: <strong className="text-[#1F2421]">{user.email}</strong>
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={pwEmailBusy}
+                  onClick={() => void handleSendPasswordSetupEmail()}
+                  className={`inline-flex min-h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-extrabold transition disabled:opacity-55 ${
+                    hasPasswordProvider
+                      ? "border border-[#E7E2D9] bg-[#FAF8F5] text-[#1F2421] hover:border-[#0F8A5F]"
+                      : "bg-[#0F8A5F] text-white hover:bg-[#0B6F4C]"
+                  }`}
+                >
+                  <Mail className="h-3.5 w-3.5" />
+                  {pwEmailBusy
+                    ? "Sending Email…"
+                    : hasPasswordProvider
+                      ? "Reset Password via Email"
+                      : "Send Password Setup Email"}
+                </button>
+              </div>
+
+              {!hasPasswordProvider && !pwEmailSent && (
+                <p className="text-xs leading-relaxed text-[#525B56]">
+                  Your Google email is set as your username. Tap{" "}
+                  <strong>Send Password Setup Email</strong> to receive a secure link and create a
+                  password so you can also log in with username &amp; password anytime.
+                </p>
+              )}
+
+              {pwEmailError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-[#C24914]/30 bg-[#FCEEE8] px-3 py-2 text-xs font-bold text-[#C24914]"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{pwEmailError}</span>
+                </div>
+              )}
+
+              {pwEmailSent && (
+                <div
+                  role="status"
+                  className="flex items-start gap-2 rounded-xl border border-[#0F8A5F]/30 bg-white px-3 py-2 text-xs font-bold text-[#0F8A5F]"
+                >
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{pwEmailSent}</span>
+                </div>
+              )}
+            </section>
+          )}
 
           {/* Saved Delivery Profile Form */}
           <form

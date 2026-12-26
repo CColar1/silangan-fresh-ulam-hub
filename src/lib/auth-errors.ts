@@ -9,8 +9,16 @@ export function formatAuthError(err: unknown): string {
       : "";
 
   switch (code) {
+    case "auth/invalid-credential":
+    case "auth/wrong-password":
+    case "auth/user-not-found":
+      return "Incorrect username (email) or password. Try again, sign in with Google, or tap Forgot / Set Up Password.";
+    case "auth/invalid-email":
+      return "Please enter a valid email address.";
+    case "auth/operation-not-allowed":
+      return "Email/Password sign-in is not yet enabled in Firebase Console. Please continue with Google for now.";
     case "auth/popup-closed-by-user":
-      return "Google sign-in was closed before finishing. Tap Sign in with Google to try again.";
+      return "Google sign-in was closed before finishing. Tap Continue with Google to try again.";
     case "auth/cancelled-popup-request":
       return "Another sign-in window is already open. Please finish signing in or try again.";
     case "auth/popup-blocked":
@@ -20,7 +28,7 @@ export function formatAuthError(err: unknown): string {
     case "auth/network-request-failed":
       return "Network connection interrupted. Please check your Wi-Fi or mobile data and try again.";
     case "auth/too-many-requests":
-      return "Too many sign-in attempts. Please wait a couple of minutes and try again.";
+      return "Too many attempts. Please wait a couple of minutes before trying again.";
     case "auth/user-disabled":
       return "This account has been disabled. Please contact Silangan Fresh support.";
     case "auth/account-exists-with-different-credential":

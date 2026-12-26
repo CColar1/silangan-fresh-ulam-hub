@@ -40,11 +40,12 @@ interface AuthContextValue {
   profile: UserProfile | null;
   role: UserRole;
   active: boolean;
+  hasPasswordProvider: boolean;
   loading: boolean;
   configured: boolean;
   signInWithGoogle: () => Promise<User | null>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
-  sendPasswordReset: (email: string) => Promise<void>;
+  sendPasswordReset: (email: string, continuePath?: string) => Promise<void>;
   saveCustomerProfile: (
     input: SaveCustomerProfileInput,
     overrideUser?: User | null
@@ -57,6 +58,7 @@ const AuthContext = createContext<AuthContextValue>({
   profile: null,
   role: "customer",
   active: true,
+  hasPasswordProvider: false,
   loading: true,
   configured: false,
   signInWithGoogle: async () => null,
@@ -334,22 +336,30 @@ export function AuthProvider({
     await signInWithEmailAndPassword(auth, email.trim(), password);
   }
 
-  async function sendPasswordReset(email: string) {
+  const hasPasswordProvider = Boolean(
+    user?.providerData?.some((p) => p.providerId === "password")
+  );
+
+  async function sendPasswordReset(email: string, continuePath?: string) {
     if (!configured) return;
     const { auth } = getFirebaseServices();
     const origin =
       typeof window !== "undefined"
         ? window.location.origin
         : process.env.NEXT_PUBLIC_APP_URL || "https://silangan-fresh.cloud.run";
-    const currentPath =
-      typeof window !== "undefined" &&
-      (window.location.pathname.startsWith("/delivery") ||
-        window.location.pathname.startsWith("/admin"))
-        ? window.location.pathname
-        : "/admin";
+    let targetPath = continuePath;
+    if (!targetPath) {
+      if (typeof window !== "undefined") {
+        if (window.location.pathname.startsWith("/delivery")) targetPath = "/delivery";
+        else if (window.location.pathname.startsWith("/admin")) targetPath = "/admin";
+        else targetPath = "/account";
+      } else {
+        targetPath = "/account";
+      }
+    }
 
     await sendPasswordResetEmail(auth, email.trim(), {
-      url: `${origin}${currentPath}`,
+      url: `${origin}${targetPath}`,
       handleCodeInApp: false,
     });
   }
@@ -367,6 +377,7 @@ export function AuthProvider({
         profile,
         role: effectiveRole,
         active,
+        hasPasswordProvider,
         loading,
         configured,
         signInWithGoogle,
