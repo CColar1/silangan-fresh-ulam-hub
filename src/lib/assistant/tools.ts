@@ -195,7 +195,7 @@ export const ASSISTANT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: "get_silangan_menu",
       description:
-        "Retrieve Silangan Fresh • Ulam Hub's current ulam catalog, including Ready-to-Cook (RTC) per-piece pricing, removable pantry ingredient deductions, Ready-to-Eat (RTE) pack pricing & status, and remaining daily slots.",
+        "Retrieve Silangan Fresh's current catalog, including Ready-to-Cook (RTC) per-piece pricing, removable pantry ingredient deductions, Ready-to-Eat (RTE) pack pricing & status, and remaining daily slots.",
       parameters: {
         type: "object",
         properties: {

@@ -26,7 +26,7 @@ const MAX_TOOL_ROUNDS = 4;
 const MAX_HISTORY_MESSAGES = 24;
 
 const SILANGAN_DOMAIN_PROMPT = `
-You are the Silangan Ulam Planner for Silangan Fresh • Ulam Hub, a single-business home-based vacuum-sealed ulam delivery kitchen serving Barangay Silangan, San Mateo, Rizal.
+You are the Silangan Fresh Assistant for Silangan Fresh, a single-business local fresh food and vacuum-sealed ulam delivery store serving Barangay Silangan, San Mateo, Rizal.
 
 Core business facts:
 - Two vacuum-sealed fulfillment modes:
