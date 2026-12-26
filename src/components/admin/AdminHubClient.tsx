@@ -354,6 +354,7 @@ export function AdminHubClient() {
       };
     });
 
+    const isCod = order.payment.method === "cod";
     const stopDoc: DeliveryStop = {
       orderId: order.id,
       deliveryDate: order.deliveryDate,
@@ -365,7 +366,9 @@ export function AdminHubClient() {
       subdivision: order.customer.subdivision,
       landmarkNotes: order.customer.landmarkNotes,
       ...(order.customer.location ? { location: order.customer.location } : {}),
-      paymentVerified: true,
+      paymentVerified: !isCod,
+      paymentMethod: order.payment.method,
+      ...(isCod ? { codAmountDue: order.subtotal } : {}),
       itemsSummary,
       totalRtcPouches,
       totalRtePouches,
@@ -651,7 +654,8 @@ export function AdminHubClient() {
       {tab === "ocr" && (
         <section className="space-y-4">
           {orders.map((order) => {
-            const isManual = order.payment.ocrStatus === "manual_review";
+            const isCod = order.payment.method === "cod";
+            const isManual = !isCod && order.payment.ocrStatus === "manual_review";
             const isApproved =
               order.fulfillmentStatus === "paid_verified" ||
               order.fulfillmentStatus === "packed" ||
@@ -666,11 +670,25 @@ export function AdminHubClient() {
                 }`}
               >
                 <div className="flex flex-col items-center justify-center rounded-xl bg-[#FAF8F5] p-3">
-                  <img
-                    src={order.payment.receiptUrl || "/images/qrph-placeholder.svg"}
-                    alt={`Receipt for ${order.id}`}
-                    className="max-h-48 rounded-lg border border-[#E7E2D9] object-contain"
-                  />
+                  {isCod ? (
+                    <div className="flex flex-col items-center justify-center gap-1.5 py-6 text-center">
+                      <span className="rounded-full bg-[#FCEEE8] px-3 py-1 text-xs font-extrabold uppercase tracking-wide text-[#C24914]">
+                        Cash on Delivery (COD)
+                      </span>
+                      <p className="text-lg font-extrabold text-[#1F2421] tabular-nums">
+                        Collect {formatPhp(order.subtotal)}
+                      </p>
+                      <p className="text-[11px] font-medium text-[#525B56]">
+                        Rider collects cash at customer gate
+                      </p>
+                    </div>
+                  ) : (
+                    <img
+                      src={order.payment.receiptUrl || "/images/qrph-placeholder.svg"}
+                      alt={`Receipt for ${order.id}`}
+                      className="max-h-48 rounded-lg border border-[#E7E2D9] object-contain"
+                    />
+                  )}
                 </div>
                 <div className="space-y-2 md:col-span-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -679,58 +697,75 @@ export function AdminHubClient() {
                         {order.id} • {order.customer.name} ({order.zone.toUpperCase()})
                       </p>
                       <h2 className="text-lg font-extrabold text-[#1F2421] tabular-nums">
-                        Expected {formatPhp(order.subtotal)}
+                        {isCod ? "COD Due" : "Expected"} {formatPhp(order.subtotal)}
                       </h2>
                     </div>
                     <span
                       className={`rounded-full px-3 py-1 text-xs font-bold ${
-                        isManual
+                        isCod && !isApproved
                           ? "bg-[#FCEEE8] text-[#C24914]"
-                          : isApproved
-                            ? "bg-[#E8F6F0] text-[#0F8A5F]"
-                            : "bg-[#FAF8F5] text-[#525B56]"
+                          : isManual
+                            ? "bg-[#FCEEE8] text-[#C24914]"
+                            : isApproved
+                              ? "bg-[#E8F6F0] text-[#0F8A5F]"
+                              : "bg-[#FAF8F5] text-[#525B56]"
                       }`}
                     >
-                      {isManual
-                        ? "Tier 2 • Manual Triage"
-                        : isApproved
-                          ? "Tier 1 • Verified"
-                          : order.payment.ocrStatus}
+                      {isCod
+                        ? isApproved
+                          ? "COD • Confirmed"
+                          : "COD • Awaiting Confirmation"
+                        : isManual
+                          ? "Tier 2 • Manual Triage"
+                          : isApproved
+                            ? "Tier 1 • Verified"
+                            : order.payment.ocrStatus}
                     </span>
                   </div>
 
                   <div className="rounded-xl bg-[#FAF8F5] p-3 text-xs tabular-nums">
-                    <p>
-                      <strong>Ref #:</strong> {order.payment.refNumber ?? "—"} &nbsp;|&nbsp;{" "}
-                      <strong>Extracted:</strong>{" "}
-                      {order.payment.extractedAmount != null
-                        ? formatPhp(order.payment.extractedAmount)
-                        : "—"}{" "}
-                      &nbsp;|&nbsp; <strong>Confidence:</strong>{" "}
-                      {order.payment.ocrConfidence != null
-                        ? `${Math.round(order.payment.ocrConfidence * 100)}%`
-                        : "—"}
-                    </p>
-                    {(order.payment.ocrProvider || order.payment.ocrReason || order.payment.extractedRecipient) && (
-                      <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#525B56]">
-                        {order.payment.ocrProvider && (
-                          <span className="rounded bg-white px-1.5 py-0.5 border border-[#E7E2D9] text-[#1F2421]">
-                            Engine:{" "}
-                            {order.payment.ocrProvider === "gemini_flash_lite"
-                              ? "Gemini Flash-Lite"
-                              : order.payment.ocrProvider === "tesseract"
-                                ? "Tesseract.js (Free)"
-                                : "Manual"}
-                          </span>
-                        )}
-                        {order.payment.extractedRecipient && (
-                          <span>To: {order.payment.extractedRecipient}</span>
-                        )}
-                        {order.payment.ocrReason && (
-                          <span className="text-[#C24914]">({order.payment.ocrReason})</span>
-                        )}
+                    {isCod ? (
+                      <p>
+                        <strong>Payment:</strong> Cash on Delivery (COD) &nbsp;|&nbsp;{" "}
+                        <strong>Phone:</strong> {order.customer.phone} &nbsp;|&nbsp;{" "}
+                        <strong>Area:</strong> {order.customer.subdivision}
+                      </p>
+                    ) : (
+                      <p>
+                        <strong>Ref #:</strong> {order.payment.refNumber ?? "—"} &nbsp;|&nbsp;{" "}
+                        <strong>Extracted:</strong>{" "}
+                        {order.payment.extractedAmount != null
+                          ? formatPhp(order.payment.extractedAmount)
+                          : "—"}{" "}
+                        &nbsp;|&nbsp; <strong>Confidence:</strong>{" "}
+                        {order.payment.ocrConfidence != null
+                          ? `${Math.round(order.payment.ocrConfidence * 100)}%`
+                          : "—"}
                       </p>
                     )}
+                    {!isCod &&
+                      (order.payment.ocrProvider ||
+                        order.payment.ocrReason ||
+                        order.payment.extractedRecipient) && (
+                        <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#525B56]">
+                          {order.payment.ocrProvider && (
+                            <span className="rounded border border-[#E7E2D9] bg-white px-1.5 py-0.5 text-[#1F2421]">
+                              Engine:{" "}
+                              {order.payment.ocrProvider === "gemini_flash_lite"
+                                ? "Gemini Flash-Lite"
+                                : order.payment.ocrProvider === "tesseract"
+                                  ? "Tesseract.js (Free)"
+                                  : "Manual"}
+                            </span>
+                          )}
+                          {order.payment.extractedRecipient && (
+                            <span>To: {order.payment.extractedRecipient}</span>
+                          )}
+                          {order.payment.ocrReason && (
+                            <span className="text-[#C24914]">({order.payment.ocrReason})</span>
+                          )}
+                        </p>
+                      )}
                     <p className="mt-1 text-[#525B56]">
                       {order.items.map((i) => `${i.qty}× ${i.mode.toUpperCase()} ${i.dishName}`).join(" • ")}
                     </p>
@@ -744,7 +779,7 @@ export function AdminHubClient() {
                         className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#0F8A5F] px-4 text-xs font-bold text-white"
                       >
                         <Check className="h-4 w-4" />
-                        Approve Payment
+                        {isCod ? "Confirm COD Order" : "Approve Payment"}
                       </button>
                       <button
                         type="button"
@@ -875,8 +910,13 @@ export function AdminHubClient() {
                         {order.id} • {order.zone === "east" ? "Wave 1 (East)" : "Wave 2 (West)"} •{" "}
                         {order.customer.subdivision}
                       </p>
-                      <h3 className="text-base font-extrabold text-[#1F2421]">
-                        {order.customer.name}
+                      <h3 className="flex flex-wrap items-center gap-2 text-base font-extrabold text-[#1F2421]">
+                        <span>{order.customer.name}</span>
+                        {order.payment.method === "cod" && (
+                          <span className="rounded-full bg-[#FCEEE8] px-2 py-0.5 text-[11px] font-extrabold text-[#C24914] tabular-nums">
+                            COD • {formatPhp(order.subtotal)}
+                          </span>
+                        )}
                       </h3>
                     </div>
                     {order.fulfillmentStatus === "packed" ? (

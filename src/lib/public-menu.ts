@@ -213,7 +213,7 @@ export function resolveAppOrigin(): string {
   if (vercelUrl) {
     return `https://${vercelUrl.replace(/^https?:\/\//, "").replace(/\/+$/, "")}`;
   }
-  return "https://silangan-fresh-ulam-hub.vercel.app";
+  return "https://silangan-fresh.cloud.run";
 }
 
 export function buildMenuJsonLd(snapshot: PublicCatalogSnapshot, origin: string) {

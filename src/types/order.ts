@@ -56,8 +56,10 @@ export interface OrderItem {
 
 export type OcrProvider = "tesseract" | "gemini_flash_lite" | "manual";
 
+export type PaymentMethod = "qrph" | "cod";
+
 export interface OrderPayment {
-  method: "qrph";
+  method: PaymentMethod;
   receiptUrl: string;
   ocrStatus: OcrStatus;
   ocrConfidence: number | null;
@@ -130,8 +132,11 @@ export interface DeliveryStop {
   subdivision: string;
   landmarkNotes: string;
   location?: CustomerLocationPin;
-  /** Always true once packed; confirms QR Ph paid so rider handles zero cash */
-  paymentVerified: true;
+  /** True for prepaid QR Ph orders; false for Cash on Delivery (COD) stops */
+  paymentVerified: boolean;
+  paymentMethod?: PaymentMethod;
+  /** Populated only when paymentMethod === "cod" so rider knows exact cash to collect */
+  codAmountDue?: number;
   itemsSummary: DeliveryStopItemSummary[];
   totalRtcPouches: number;
   totalRtePouches: number;

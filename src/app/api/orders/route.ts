@@ -39,6 +39,7 @@ interface CreateOrderBody {
       accuracyMeters?: unknown;
     };
   };
+  paymentMethod?: "qrph" | "cod";
   items: CreateOrderLineInput[];
 }
 
@@ -357,6 +358,8 @@ export async function POST(request: Request) {
       const finalSubtotal = roundMoney(subtotal);
       const editableUntilTs = Timestamp.fromDate(schedule.cutoffDate);
 
+      const paymentMethod = body.paymentMethod === "cod" ? "cod" : "qrph";
+
       tx.set(orderRef, {
         id: orderRef.id,
         customerUid: decoded.uid,
@@ -374,7 +377,7 @@ export async function POST(request: Request) {
         items: authoritativeItems,
         subtotal: finalSubtotal,
         payment: {
-          method: "qrph",
+          method: paymentMethod,
           receiptUrl: "",
           ocrStatus: "pending",
           ocrConfidence: null,
@@ -391,6 +394,7 @@ export async function POST(request: Request) {
       return {
         orderId: orderRef.id,
         subtotal: finalSubtotal,
+        paymentMethod,
         deliveryDate: schedule.deliveryDate,
         zone: resolvedZone.zone,
         deliveryWindow: resolvedZone.deliveryWindow,

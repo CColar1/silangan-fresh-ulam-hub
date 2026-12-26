@@ -15,7 +15,7 @@ export async function GET(request: Request) {
       barangay: snapshot.settings.barangay,
       currency: "PHP",
       cutoffTimePht: snapshot.settings.cutoffTimePht,
-      paymentMethod: "QR Ph (GCash / Maya / InstaPay)",
+      paymentMethod: "QR Ph (GCash / Maya / InstaPay) or Cash on Delivery (COD)",
       deliveryZones: snapshot.settings.deliveryZones,
       links: {
         storefront: `${origin}/`,

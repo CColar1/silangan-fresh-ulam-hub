@@ -31,15 +31,17 @@ rules_version = '2';
 //   Firebase Admin SDK (computes subtotal from menu_items, editableUntil from
 //   settings/store.cutoffTimePht, and atomically decrements slots).
 //   id (immutable), customerUid (immutable), deliveryDate (YYYY-MM-DD),
-//   customer (map), zone ('east'|'west'), deliveryWindow (string <= 60),
-//   items (list 1..30), subtotal (number > 0), payment (map),
-//   fulfillmentStatus (enum), delivery (map), editableUntil (timestamp),
-//   createdAt (timestamp, immutable), updatedAt (timestamp)
-// - delivery_stops/{orderId}: rider-safe projection (ZERO prices/receipts/COGS);
+//   customer (map incl. optional GPS location pin), zone ('east'|'west'),
+//   deliveryWindow (string <= 60), items (list 1..30), subtotal (number > 0),
+//   payment (map, method 'qrph'|'cod'), fulfillmentStatus (enum), delivery (map),
+//   editableUntil (timestamp), createdAt (timestamp, immutable), updatedAt (timestamp)
+// - delivery_stops/{orderId}: rider-safe projection (ZERO menu prices/receipts/COGS;
+//   exposes codAmountDue ONLY for COD stops so rider knows exact cash to collect);
 //   orderId (immutable), deliveryDate, zone, deliveryWindow, stopNumber (opt),
 //   customerName, customerPhone, houseAddress, subdivision, landmarkNotes,
-//   paymentVerified (bool == true), itemsSummary (list 1..30), totalRtcPouches,
-//   totalRtePouches, totalPouches, fulfillmentStatus (enum),
+//   location (opt GPS pin), paymentVerified (bool), paymentMethod (opt 'qrph'|'cod'),
+//   codAmountDue (opt number > 0 for COD only), itemsSummary (list 1..30),
+//   totalRtcPouches, totalRtePouches, totalPouches, fulfillmentStatus (enum),
 //   riderId (string, '' when unclaimed), dispatchedAt (opt), deliveredAt (opt),
 //   podPhotoUrl (opt), issueReason (opt), issueNote (opt), updatedAt (timestamp)
 // - waitlist_rte/{entryId}: id (string == entryId), customerUid (string == auth.uid),
@@ -359,15 +361,25 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidLocationPin(loc) {
+      return loc is map
+        && loc.keys().hasAll(['lat', 'lng'])
+        && loc.keys().hasOnly(['lat', 'lng', 'accuracyMeters'])
+        && loc.lat is number && loc.lat >= -90 && loc.lat <= 90
+        && loc.lng is number && loc.lng >= -180 && loc.lng <= 180
+        && (!('accuracyMeters' in loc) || (loc.accuracyMeters is number && loc.accuracyMeters >= 0 && loc.accuracyMeters <= 50000));
+    }
+
     function isValidOrderCustomer(c) {
       return c is map
         && c.keys().hasAll(['name', 'phone', 'houseAddress', 'subdivision', 'landmarkNotes'])
-        && c.keys().hasOnly(['name', 'phone', 'houseAddress', 'subdivision', 'landmarkNotes'])
+        && c.keys().hasOnly(['name', 'phone', 'houseAddress', 'subdivision', 'landmarkNotes', 'location'])
         && isNonEmptyString(c.name, 100)
         && isNonEmptyString(c.phone, 30)
         && isNonEmptyString(c.houseAddress, 200)
         && isNonEmptyString(c.subdivision, 120)
-        && c.landmarkNotes is string && c.landmarkNotes.size() <= 300;
+        && c.landmarkNotes is string && c.landmarkNotes.size() <= 300
+        && (!('location' in c) || isValidLocationPin(c.location));
     }
 
     function isValidOrderPayment(p) {
@@ -379,7 +391,7 @@ service cloud.firestore {
           'receiptTimestamp', 'ocrProvider', 'ocrReason',
           'verifiedBy', 'verifiedAt', 'rejectionReason'
         ])
-        && p.method == 'qrph'
+        && p.method in ['qrph', 'cod']
         && isValidUrlOrRelativePath(p.receiptUrl)
         && p.ocrStatus in ['pending', 'auto_approved', 'manual_review', 'approved', 'rejected']
         && (p.ocrConfidence == null || (p.ocrConfidence is number && p.ocrConfidence >= 0 && p.ocrConfidence <= 1))
@@ -463,10 +475,10 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'orderId', 'deliveryDate', 'zone', 'deliveryWindow', 'stopNumber',
           'customerName', 'customerPhone', 'houseAddress', 'subdivision',
-          'landmarkNotes', 'paymentVerified', 'itemsSummary',
-          'totalRtcPouches', 'totalRtePouches', 'totalPouches',
-          'fulfillmentStatus', 'riderId', 'dispatchedAt', 'deliveredAt',
-          'podPhotoUrl', 'issueReason', 'issueNote', 'updatedAt'
+          'landmarkNotes', 'location', 'paymentVerified', 'paymentMethod',
+          'codAmountDue', 'itemsSummary', 'totalRtcPouches', 'totalRtePouches',
+          'totalPouches', 'fulfillmentStatus', 'riderId', 'dispatchedAt',
+          'deliveredAt', 'podPhotoUrl', 'issueReason', 'issueNote', 'updatedAt'
         ])
         && isNonEmptyString(data.orderId, 100)
         && isValidYmdDate(data.deliveryDate)
@@ -478,7 +490,23 @@ service cloud.firestore {
         && isNonEmptyString(data.houseAddress, 200)
         && isNonEmptyString(data.subdivision, 120)
         && data.landmarkNotes is string && data.landmarkNotes.size() <= 300
-        && data.paymentVerified == true
+        && (!('location' in data) || isValidLocationPin(data.location))
+        && data.paymentVerified is bool
+        && (!('paymentMethod' in data) || data.paymentMethod in ['qrph', 'cod'])
+        && (
+          (
+            data.get('paymentMethod', 'qrph') == 'cod'
+            && data.paymentVerified == false
+            && 'codAmountDue' in data
+            && data.codAmountDue is number
+            && data.codAmountDue > 0
+            && data.codAmountDue <= 500000
+          ) || (
+            data.get('paymentMethod', 'qrph') == 'qrph'
+            && data.paymentVerified == true
+            && !('codAmountDue' in data)
+          )
+        )
         && data.itemsSummary is list && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 30
         && data.totalRtcPouches is int && data.totalRtcPouches >= 0 && data.totalRtcPouches <= 200
         && data.totalRtePouches is int && data.totalRtePouches >= 0 && data.totalRtePouches <= 200
@@ -661,7 +689,8 @@ service cloud.firestore {
             ])
             && (
               (
-                resource.data.payment.ocrStatus == 'pending'
+                resource.data.payment.method == 'qrph'
+                && resource.data.payment.ocrStatus == 'pending'
                 && resource.data.payment.receiptUrl == ''
                 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['payment', 'updatedAt'])
                 && isUnverifiedCustomerPayment(request.resource.data.payment)

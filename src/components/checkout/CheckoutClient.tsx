@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent 
 import Link from "next/link";
 import {
   ArrowLeft,
+  Banknote,
   Check,
   CheckCircle2,
   Copy,
@@ -37,11 +38,18 @@ import { getFirebaseServices } from "@/lib/firebase/client";
 import { COLLECTIONS, STORAGE_PATHS } from "@/lib/firebase/collections";
 import { computeRtcUnitPricing, formatPhp } from "@/lib/pricing";
 import { getActiveCutoffSchedule } from "@/lib/time";
-import type { CustomerLocationPin, DeliveryZoneId, MenuItem, StoreSettings } from "@/types";
+import type {
+  CustomerLocationPin,
+  DeliveryZoneId,
+  MenuItem,
+  PaymentMethod,
+  StoreSettings,
+} from "@/types";
 
 interface CreatedOrderReceipt {
   orderId: string;
   subtotal: number;
+  paymentMethod: PaymentMethod;
   deliveryDate: string;
   zone: DeliveryZoneId;
   deliveryWindow: string;
@@ -82,6 +90,7 @@ export function CheckoutClient({
   const [subdivision, setSubdivision] = useState("");
   const [showManualAddress, setShowManualAddress] = useState(false);
   const [landmarkNotes, setLandmarkNotes] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("qrph");
 
   const [copiedAmount, setCopiedAmount] = useState(false);
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
@@ -267,7 +276,7 @@ export function CheckoutClient({
       );
       return;
     }
-    if (!receiptFile) {
+    if (paymentMethod === "qrph" && !receiptFile) {
       setError("Please attach your QR Ph payment screenshot before placing your order.");
       return;
     }
@@ -285,17 +294,22 @@ export function CheckoutClient({
         setCreatedOrder({
           orderId: `DEMO-${Date.now().toString(36).toUpperCase()}`,
           subtotal,
+          paymentMethod,
           deliveryDate: schedule.deliveryDate,
           zone: assignedZone.id,
           deliveryWindow: assignedZone.window,
-          receiptUploaded: true,
+          receiptUploaded: paymentMethod === "qrph",
         });
         clearCart();
         return;
       }
 
       if (!user) {
-        setError("Please sign in with Google above so we can link your order and receipt to your account.");
+        setError(
+          paymentMethod === "cod"
+            ? "Please sign in with Google above so we can link your COD order to your account."
+            : "Please sign in with Google above so we can link your order and receipt to your account."
+        );
         setSubmitting(false);
         return;
       }
@@ -309,6 +323,7 @@ export function CheckoutClient({
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
+          paymentMethod,
           customer: {
             name: name.trim(),
             phone: phone.trim(),
@@ -330,6 +345,7 @@ export function CheckoutClient({
       const payload = (await response.json()) as {
         orderId?: string;
         subtotal?: number;
+        paymentMethod?: PaymentMethod;
         deliveryDate?: string;
         zone?: DeliveryZoneId;
         deliveryWindow?: string;
@@ -341,75 +357,99 @@ export function CheckoutClient({
       }
 
       const orderId = payload.orderId;
+
+      // Cash on Delivery (COD): skip receipt upload & OCR
+      if (paymentMethod === "cod") {
+        setUploadProgress(100);
+        setCreatedOrder({
+          orderId,
+          subtotal: payload.subtotal ?? subtotal,
+          paymentMethod: "cod",
+          deliveryDate: payload.deliveryDate ?? "",
+          zone: payload.zone ?? assignedZone.id,
+          deliveryWindow: payload.deliveryWindow ?? assignedZone.window,
+          receiptUploaded: false,
+        });
+        clearCart();
+        return;
+      }
+
       setUploadProgress(35);
 
       // 2. Best-effort upload to Firebase Storage (skipped gracefully if bucket is unprovisioned on Starter Tier)
       let downloadUrl = "";
-      try {
-        const { db, storage } = getFirebaseServices();
-        const ext = receiptFile.name.split(".").pop()?.toLowerCase() || "jpg";
-        const storageRef = ref(storage, STORAGE_PATHS.orderReceipt(orderId, `receipt.${ext}`));
-        const uploadTask = uploadBytesResumable(storageRef, receiptFile, {
-          contentType: receiptFile.type,
-        });
+      if (receiptFile) {
+        try {
+          const { db, storage } = getFirebaseServices();
+          const ext = receiptFile.name.split(".").pop()?.toLowerCase() || "jpg";
+          const storageRef = ref(storage, STORAGE_PATHS.orderReceipt(orderId, `receipt.${ext}`));
+          const uploadTask = uploadBytesResumable(storageRef, receiptFile, {
+            contentType: receiptFile.type,
+          });
 
-        downloadUrl = await new Promise<string>((resolve, reject) => {
-          uploadTask.on(
-            "state_changed",
-            (snap) => {
-              const pct = Math.round((snap.bytesTransferred / snap.totalBytes) * 100);
-              setUploadProgress(Math.max(35, Math.min(75, pct)));
-            },
-            (err) => reject(err),
-            async () => {
-              try {
-                const url = await getDownloadURL(uploadTask.snapshot.ref);
-                resolve(url);
-              } catch (err) {
-                reject(err);
+          downloadUrl = await new Promise<string>((resolve, reject) => {
+            uploadTask.on(
+              "state_changed",
+              (snap) => {
+                const pct = Math.round((snap.bytesTransferred / snap.totalBytes) * 100);
+                setUploadProgress(Math.max(35, Math.min(75, pct)));
+              },
+              (err) => reject(err),
+              async () => {
+                try {
+                  const url = await getDownloadURL(uploadTask.snapshot.ref);
+                  resolve(url);
+                } catch (err) {
+                  reject(err);
+                }
               }
-            }
-          );
-        });
+            );
+          });
 
-        await updateDoc(doc(db, COLLECTIONS.ORDERS, orderId), {
-          "payment.receiptUrl": downloadUrl,
-          "payment.method": "qrph",
-          "payment.ocrStatus": "pending",
-          "payment.ocrConfidence": null,
-          "payment.refNumber": null,
-          "payment.extractedAmount": null,
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // Proceed straight to server-side Hybrid OCR even if Storage upload is unavailable
+          await updateDoc(doc(db, COLLECTIONS.ORDERS, orderId), {
+            "payment.receiptUrl": downloadUrl,
+            "payment.method": "qrph",
+            "payment.ocrStatus": "pending",
+            "payment.ocrConfidence": null,
+            "payment.refNumber": null,
+            "payment.extractedAmount": null,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Proceed straight to server-side Hybrid OCR even if Storage upload is unavailable
+        }
       }
 
       // 3. Call secured server-side Hybrid OCR (Tesseract.js -> Gemini Flash-Lite fallback)
       setUploadProgress(85);
-      const ocrForm = new FormData();
-      ocrForm.append("orderId", orderId);
-      if (refNumberHint.trim()) {
-        ocrForm.append("refNumberHint", refNumberHint.trim());
-      }
-      ocrForm.append("receipt", receiptFile);
+      let ocrOk = false;
+      if (receiptFile) {
+        const ocrForm = new FormData();
+        ocrForm.append("orderId", orderId);
+        if (refNumberHint.trim()) {
+          ocrForm.append("refNumberHint", refNumberHint.trim());
+        }
+        ocrForm.append("receipt", receiptFile);
 
-      const ocrResponse = await fetch("/api/ocr/verify", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: ocrForm,
-      });
+        const ocrResponse = await fetch("/api/ocr/verify", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: ocrForm,
+        });
+        ocrOk = ocrResponse.ok;
+      }
       setUploadProgress(100);
 
       setCreatedOrder({
         orderId,
         subtotal: payload.subtotal ?? subtotal,
+        paymentMethod: "qrph",
         deliveryDate: payload.deliveryDate ?? "",
         zone: payload.zone ?? assignedZone.id,
         deliveryWindow: payload.deliveryWindow ?? assignedZone.window,
-        receiptUploaded: ocrResponse.ok || Boolean(downloadUrl),
+        receiptUploaded: ocrOk || Boolean(downloadUrl),
       });
       clearCart();
     } catch (err) {
@@ -420,13 +460,14 @@ export function CheckoutClient({
   }
 
   if (createdOrder) {
+    const isCod = createdOrder.paymentMethod === "cod";
     return (
       <main className="mx-auto max-w-2xl px-4 py-8">
         <section className="space-y-4 rounded-2xl border border-[#0F8A5F]/30 bg-white p-6 text-center shadow-xs">
           <CheckCircle2 className="mx-auto h-12 w-12 text-[#0F8A5F]" />
           <div>
             <p className="text-xs font-bold uppercase tracking-wide text-[#0F8A5F]">
-              Order Submitted &amp; Receipt Uploaded
+              {isCod ? "Cash on Delivery Order Submitted" : "Order Submitted & Receipt Uploaded"}
             </p>
             <h1 className="mt-1 text-2xl font-extrabold text-[#1F2421]">
               Salamat! Order Received
@@ -438,7 +479,9 @@ export function CheckoutClient({
 
           <div className="rounded-xl bg-[#FAF8F5] p-4 text-left text-sm">
             <div className="flex justify-between py-1">
-              <span className="text-[#525B56]">Total Paid (QR Ph)</span>
+              <span className="text-[#525B56]">
+                {isCod ? "Cash Due on Delivery (COD)" : "Total Paid (QR Ph)"}
+              </span>
               <strong className="text-[#1F2421] tabular-nums">
                 {formatPhp(createdOrder.subtotal)}
               </strong>
@@ -462,8 +505,19 @@ export function CheckoutClient({
           </div>
 
           <p className="text-xs leading-relaxed text-[#525B56]">
-            Our automated receipt verifier will confirm your QR Ph screenshot shortly and move your
-            order into our <strong>3:00 AM palengke prep queue</strong>.
+            {isCod ? (
+              <>
+                Please prepare exact cash of{" "}
+                <strong className="tabular-nums">{formatPhp(createdOrder.subtotal)}</strong> for our
+                rider during your morning delivery wave. Once confirmed by our hub, your order
+                enters the <strong>3:00 AM palengke prep queue</strong>.
+              </>
+            ) : (
+              <>
+                Our automated receipt verifier will confirm your QR Ph screenshot shortly and move
+                your order into our <strong>3:00 AM palengke prep queue</strong>.
+              </>
+            )}
           </p>
 
           <Link
@@ -769,103 +823,163 @@ export function CheckoutClient({
             </div>
           </section>
 
-          {/* QR Ph Payment & Receipt Upload */}
+          {/* Payment Method: QR Ph or Cash on Delivery (COD) */}
           <section className="space-y-4 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
-            <div className="flex items-center gap-2 text-[#C24914]">
-              <QrCode className="h-5 w-5" />
-              <h2 className="text-base font-bold text-[#1F2421]">
-                Pay via QR Ph (GCash / Maya / InstaPay)
-              </h2>
-            </div>
-
-            <div className="flex flex-col items-center gap-3 rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] p-4">
-              <img
-                src={settings.qrPhStorageUrl}
-                alt={`${settings.businessName} QR Ph code`}
-                className="w-56 max-w-full rounded-xl border border-[#E7E2D9] bg-white p-2"
-              />
-              <p className="text-xs font-semibold text-[#525B56]">
-                Account: <strong className="text-[#1F2421]">{settings.qrPhAccountName}</strong>
-              </p>
-              <div className="grid w-full max-w-sm grid-cols-2 gap-2">
+            <div className="space-y-2">
+              <h2 className="text-base font-bold text-[#1F2421]">Payment Method</h2>
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={handleSaveQr}
-                  className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-[#E7E2D9] bg-white px-3 py-2 text-xs font-bold text-[#1F2421]"
+                  onClick={() => {
+                    setPaymentMethod("qrph");
+                    setError(null);
+                  }}
+                  className={`flex min-h-12 items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-extrabold transition ${
+                    paymentMethod === "qrph"
+                      ? "border-[#0F8A5F] bg-[#E8F6F0] text-[#0F8A5F]"
+                      : "border-[#E7E2D9] bg-[#FAF8F5] text-[#525B56] hover:text-[#1F2421]"
+                  }`}
                 >
-                  <Download className="h-4 w-4 text-[#0F8A5F]" />
-                  Save QR
+                  <QrCode className="h-4 w-4 shrink-0" />
+                  QR Ph (GCash / Maya)
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleCopyAmount(subtotal)}
-                  className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-[#0F8A5F] px-3 py-2 text-xs font-bold text-white tabular-nums"
+                  onClick={() => {
+                    setPaymentMethod("cod");
+                    setError(null);
+                  }}
+                  className={`flex min-h-12 items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-extrabold transition ${
+                    paymentMethod === "cod"
+                      ? "border-[#C24914] bg-[#FCEEE8] text-[#C24914]"
+                      : "border-[#E7E2D9] bg-[#FAF8F5] text-[#525B56] hover:text-[#1F2421]"
+                  }`}
                 >
-                  {copiedAmount ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                  {copiedAmount ? "Copied!" : `Copy ${formatPhp(subtotal)}`}
+                  <Banknote className="h-4 w-4 shrink-0" />
+                  Cash on Delivery (COD)
                 </button>
               </div>
             </div>
 
-            {/* Optional Reference Number Hint (speeds up Hybrid OCR & duplicate blocking) */}
-            <div>
-              <label className="mb-1 block text-xs font-bold text-[#1F2421]">
-                Reference Number <span className="font-normal text-[#525B56]">(optional, from GCash / Maya receipt)</span>
-              </label>
-              <input
-                type="text"
-                maxLength={60}
-                value={refNumberHint}
-                onChange={(e) => setRefNumberHint(e.target.value)}
-                placeholder="e.g. 9021 844 210"
-                className="w-full rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3.5 py-2.5 text-sm font-semibold tabular-nums outline-none focus:border-[#0F8A5F]"
-              />
-            </div>
-
-            {/* Payment Screenshot Uploader (no Background Sync for iOS Safari) */}
-            <div>
-              <label className="mb-1.5 block text-xs font-bold text-[#1F2421]">
-                Upload Payment Receipt Screenshot
-              </label>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                onChange={handleFileChange}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="flex min-h-16 w-full flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-[#0F8A5F]/40 bg-[#E8F6F0]/40 px-4 py-3 text-xs font-bold text-[#0F8A5F] transition hover:bg-[#E8F6F0]"
-              >
-                <Upload className="h-5 w-5" />
-                {receiptFile ? receiptFile.name : "Tap to attach GCash / Maya / Bank receipt"}
-              </button>
-
-              {submitting && (
-                <div className="mt-2 space-y-1">
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-[#E7E2D9]">
-                    <div
-                      className="h-full bg-[#0F8A5F] transition-all duration-200"
-                      style={{ width: `${uploadProgress}%` }}
-                    />
+            {paymentMethod === "cod" ? (
+              <div className="space-y-3 rounded-xl border border-[#C24914]/25 bg-[#FCEEE8]/50 p-4">
+                <div className="flex items-start gap-2.5">
+                  <Banknote className="mt-0.5 h-5 w-5 shrink-0 text-[#C24914]" />
+                  <div className="space-y-1 text-xs">
+                    <p className="font-extrabold text-[#1F2421]">
+                      Pay Cash at Your Gate —{" "}
+                      <span className="text-[#C24914] tabular-nums">{formatPhp(subtotal)}</span>
+                    </p>
+                    <p className="leading-relaxed text-[#525B56]">
+                      No receipt screenshot needed. Please prepare exact cash of{" "}
+                      <strong className="text-[#1F2421] tabular-nums">{formatPhp(subtotal)}</strong>{" "}
+                      for our Barangay Silangan rider during your morning delivery wave.
+                    </p>
                   </div>
-                  <p className="text-right text-[11px] font-semibold text-[#525B56] tabular-nums">
-                    Uploading receipt… {uploadProgress}%
-                  </p>
                 </div>
-              )}
-            </div>
+                <div className="flex items-start gap-2 rounded-lg bg-white/80 px-3 py-2 text-[11px] text-[#525B56]">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0F8A5F]" />
+                  <span>
+                    Make sure your mobile number is reachable so our hub &amp; rider can confirm
+                    your COD order before the 3:00 AM palengke run.
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-col items-center gap-3 rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] p-4">
+                  <img
+                    src={settings.qrPhStorageUrl}
+                    alt={`${settings.businessName} QR Ph code`}
+                    className="w-56 max-w-full rounded-xl border border-[#E7E2D9] bg-white p-2"
+                  />
+                  <p className="text-xs font-semibold text-[#525B56]">
+                    Account: <strong className="text-[#1F2421]">{settings.qrPhAccountName}</strong>
+                  </p>
+                  <div className="grid w-full max-w-sm grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSaveQr}
+                      className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-[#E7E2D9] bg-white px-3 py-2 text-xs font-bold text-[#1F2421]"
+                    >
+                      <Download className="h-4 w-4 text-[#0F8A5F]" />
+                      Save QR
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyAmount(subtotal)}
+                      className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-[#0F8A5F] px-3 py-2 text-xs font-bold text-white tabular-nums"
+                    >
+                      {copiedAmount ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                      {copiedAmount ? "Copied!" : `Copy ${formatPhp(subtotal)}`}
+                    </button>
+                  </div>
+                </div>
 
-            <div className="flex items-start gap-2 rounded-xl bg-[#FAF8F5] px-3 py-2.5 text-[11px] leading-relaxed text-[#525B56]">
-              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0F8A5F]" />
-              <span>
-                Your receipt screenshot is securely stored for{" "}
-                <strong>automated receipt verification</strong> (amount, reference number, and
-                timestamp) and is never visible to delivery riders.
-              </span>
-            </div>
+                {/* Optional Reference Number Hint (speeds up Hybrid OCR & duplicate blocking) */}
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-[#1F2421]">
+                    Reference Number{" "}
+                    <span className="font-normal text-[#525B56]">
+                      (optional, from GCash / Maya receipt)
+                    </span>
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={refNumberHint}
+                    onChange={(e) => setRefNumberHint(e.target.value)}
+                    placeholder="e.g. 9021 844 210"
+                    className="w-full rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3.5 py-2.5 text-sm font-semibold tabular-nums outline-none focus:border-[#0F8A5F]"
+                  />
+                </div>
+
+                {/* Payment Screenshot Uploader (no Background Sync for iOS Safari) */}
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-[#1F2421]">
+                    Upload Payment Receipt Screenshot
+                  </label>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex min-h-16 w-full flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-[#0F8A5F]/40 bg-[#E8F6F0]/40 px-4 py-3 text-xs font-bold text-[#0F8A5F] transition hover:bg-[#E8F6F0]"
+                  >
+                    <Upload className="h-5 w-5" />
+                    {receiptFile ? receiptFile.name : "Tap to attach GCash / Maya / Bank receipt"}
+                  </button>
+
+                  {submitting && (
+                    <div className="mt-2 space-y-1">
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-[#E7E2D9]">
+                        <div
+                          className="h-full bg-[#0F8A5F] transition-all duration-200"
+                          style={{ width: `${uploadProgress}%` }}
+                        />
+                      </div>
+                      <p className="text-right text-[11px] font-semibold text-[#525B56] tabular-nums">
+                        Uploading receipt… {uploadProgress}%
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-start gap-2 rounded-xl bg-[#FAF8F5] px-3 py-2.5 text-[11px] leading-relaxed text-[#525B56]">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0F8A5F]" />
+                  <span>
+                    Your receipt screenshot is securely stored for{" "}
+                    <strong>automated receipt verification</strong> (amount, reference number, and
+                    timestamp) and is never visible to delivery riders.
+                  </span>
+                </div>
+              </>
+            )}
           </section>
 
           {error && (
@@ -883,8 +997,12 @@ export function CheckoutClient({
             className="inline-flex min-h-13 w-full items-center justify-center rounded-xl bg-[#C24914] px-5 py-3.5 text-sm font-extrabold text-white shadow-sm transition hover:bg-[#A63D10] disabled:opacity-60 tabular-nums"
           >
             {submitting
-              ? "Submitting Order & Receipt…"
-              : `Place Order • ${formatPhp(subtotal)}`}
+              ? paymentMethod === "cod"
+                ? "Placing COD Order…"
+                : "Submitting Order & Receipt…"
+              : paymentMethod === "cod"
+                ? `Place COD Order • ${formatPhp(subtotal)}`
+                : `Place Order • ${formatPhp(subtotal)}`}
           </button>
         </form>
       )}

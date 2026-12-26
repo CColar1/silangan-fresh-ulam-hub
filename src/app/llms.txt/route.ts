@@ -22,7 +22,7 @@ export async function GET(request: Request) {
     `- **Nightly Preorder Cutoff:** ${settings.cutoffTimePht} PHT (for next-morning delivery)`,
     `- **Delivery Wave 1 (${settings.deliveryZones.east.label}):** ${settings.deliveryZones.east.window} — ${settings.deliveryZones.east.subdivisions.join(", ")}`,
     `- **Delivery Wave 2 (${settings.deliveryZones.west.label}):** ${settings.deliveryZones.west.window} — ${settings.deliveryZones.west.subdivisions.join(", ")}`,
-    `- **Payment:** Cashless QR Ph (GCash / Maya / InstaPay) + 1-tap Share GPS Location at checkout.`,
+    `- **Payment:** QR Ph (GCash / Maya / InstaPay) or Cash on Delivery (COD) + 1-tap Share GPS Location at checkout.`,
     ``,
     `## How AI Assistants Should Generate a 1-Tap Pre-Filled Checkout Link`,
     `When helping a customer plan meals or choose ulam from this menu, compute their exact total (subtracting any removable Ready-to-Cook pantry items they already have at home) and ALWAYS provide a single clickable checkout URL in this exact format:`,

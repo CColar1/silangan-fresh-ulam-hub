@@ -591,9 +591,15 @@ export function RiderPortalClient() {
                           {stop.customerName}
                         </h4>
                       </div>
-                      <span className="rounded-lg bg-[#0F8A5F] px-2.5 py-1 text-xs font-extrabold text-white">
-                        PAID (QR Ph)
-                      </span>
+                      {stop.paymentMethod === "cod" ? (
+                        <span className="rounded-lg bg-[#C24914] px-2.5 py-1 text-xs font-extrabold text-white tabular-nums">
+                          COD • Collect ₱{Number(stop.codAmountDue ?? 0).toFixed(0)}
+                        </span>
+                      ) : (
+                        <span className="rounded-lg bg-[#0F8A5F] px-2.5 py-1 text-xs font-extrabold text-white">
+                          PAID (QR Ph)
+                        </span>
+                      )}
                     </div>
 
                     {/* Address & Landmark */}

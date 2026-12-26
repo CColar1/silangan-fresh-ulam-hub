@@ -4,6 +4,8 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import {
   GoogleAuthProvider,
   onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut as firebaseSignOut,
   type User,
@@ -26,6 +28,8 @@ interface AuthContextValue {
   loading: boolean;
   configured: boolean;
   signInWithGoogle: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -37,6 +41,8 @@ const AuthContext = createContext<AuthContextValue>({
   loading: true,
   configured: false,
   signInWithGoogle: async () => {},
+  signInWithEmail: async () => {},
+  sendPasswordReset: async () => {},
   signOut: async () => {},
 });
 
@@ -134,6 +140,18 @@ export function AuthProvider({
     await signInWithPopup(auth, provider);
   }
 
+  async function signInWithEmail(email: string, password: string) {
+    if (!configured) return;
+    const { auth } = getFirebaseServices();
+    await signInWithEmailAndPassword(auth, email.trim(), password);
+  }
+
+  async function sendPasswordReset(email: string) {
+    if (!configured) return;
+    const { auth } = getFirebaseServices();
+    await sendPasswordResetEmail(auth, email.trim());
+  }
+
   async function signOut() {
     if (!configured) return;
     const { auth } = getFirebaseServices();
@@ -150,6 +168,8 @@ export function AuthProvider({
         loading,
         configured,
         signInWithGoogle,
+        signInWithEmail,
+        sendPasswordReset,
         signOut,
       }}
     >
