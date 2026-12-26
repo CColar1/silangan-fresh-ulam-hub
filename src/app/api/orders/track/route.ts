@@ -1,3 +1,4 @@
+import { isBootstrappedOwnerEmail } from "@/lib/admin-emails";
 import { getFirebaseAdmin, verifyFirebaseIdToken } from "@/lib/firebase/admin";
 import { COLLECTIONS } from "@/lib/firebase/collections";
 import { checkRateLimit, getClientIp, jsonNoStore } from "@/lib/security";
@@ -145,9 +146,15 @@ export async function GET(request: Request) {
           const decoded = await verifyFirebaseIdToken(bearer);
           if (
             orderData.customerUid === decoded.uid ||
-            (decoded.email === "colarchrslie@gmail.com" && decoded.email_verified === true)
+            (isBootstrappedOwnerEmail(decoded.email) && decoded.email_verified === true)
           ) {
             authorized = true;
+          } else {
+            const userSnap = await db.collection(COLLECTIONS.USERS).doc(decoded.uid).get();
+            const userData = userSnap.exists ? (userSnap.data() as Record<string, unknown>) : null;
+            if (userData?.active === true && userData?.role === "admin") {
+              authorized = true;
+            }
           }
         } catch {
           // Invalid token; stay unauthorized

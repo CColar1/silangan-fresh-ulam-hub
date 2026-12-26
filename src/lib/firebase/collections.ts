@@ -13,6 +13,7 @@ export const COLLECTIONS = {
   ORDERS: "orders",
   DELIVERY_STOPS: "delivery_stops",
   WAITLIST_RTE: "waitlist_rte",
+  STAFF_INVITES: "staff_invites",
 } as const;
 
 export const DOC_IDS = {

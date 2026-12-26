@@ -87,7 +87,8 @@ service cloud.firestore {
 
     function isBootstrappedOwner() {
       return isAuthenticated()
-        && request.auth.token.get('email', '') == 'colarchrslie@gmail.com'
+        && request.auth.token.get('email', '') is string
+        && request.auth.token.get('email', '').lower() == 'colarchrslie@gmail.com'
         && request.auth.token.get('email_verified', false) == true;
     }
 
@@ -608,6 +609,21 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidStaffInvite(data, emailKey) {
+      return data.keys().hasAll(['email', 'role', 'active', 'claimed', 'invitedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'role', 'active', 'claimed', 'claimedUid', 'invitedBy', 'createdAt', 'updatedAt'])
+        && isValidEmail(data.email)
+        && data.email == data.email.lower()
+        && data.email == emailKey
+        && data.role in ['admin', 'rider']
+        && data.active is bool
+        && data.claimed is bool
+        && isOptionalString(data, 'claimedUid', 128)
+        && isNonEmptyString(data.invitedBy, 320)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ------------------------------------------------------------------------
     // Collection Rules
     // ------------------------------------------------------------------------
@@ -644,7 +660,7 @@ service cloud.firestore {
       allow update: if isValidUser(request.resource.data)
         && areImmutableFieldsUnchanged(['uid', 'createdAt'])
         && (
-          resource.data.get('email', '') != 'colarchrslie@gmail.com'
+          !(resource.data.get('email', '') is string && resource.data.get('email', '').lower() == 'colarchrslie@gmail.com')
           || isBootstrappedOwner()
         )
         && (
@@ -657,7 +673,7 @@ service cloud.firestore {
         );
       allow delete: if isAdmin()
         && (
-          resource.data.get('email', '') != 'colarchrslie@gmail.com'
+          !(resource.data.get('email', '') is string && resource.data.get('email', '').lower() == 'colarchrslie@gmail.com')
           || isBootstrappedOwner()
         );
     }
@@ -799,6 +815,13 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if isAdmin()
         || (isAuthenticated() && resource.data.customerUid == request.auth.uid);
+    }
+
+    match /staff_invites/{emailKey} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin()
+        && isValidStaffInvite(request.resource.data, emailKey);
+      allow delete: if isAdmin();
     }
 
     // Default deny for all unspecified paths

@@ -17,6 +17,7 @@ import {
   isFirebaseConfigured,
   type ClientFirebaseConfig,
 } from "@/lib/firebase/client";
+import { isBootstrappedOwnerEmail } from "@/lib/admin-emails";
 import { COLLECTIONS } from "@/lib/firebase/collections";
 import type { UserProfile, UserRole } from "@/types";
 
@@ -123,7 +124,7 @@ export function AuthProvider({
   }, [configured]);
 
   const isBootstrappedOwner =
-    user?.email === "colarchrslie@gmail.com" && user?.emailVerified === true;
+    isBootstrappedOwnerEmail(user?.email) && user?.emailVerified === true;
 
   const effectiveRole: UserRole = isBootstrappedOwner
     ? "admin"
@@ -132,6 +133,33 @@ export function AuthProvider({
       : profile?.role ?? claimRole ?? "customer";
 
   const active = isBootstrappedOwner ? true : profile ? profile.active : true;
+
+  // Automatically claim any pending staff/admin invite for verified emails
+  useEffect(() => {
+    if (!configured || loading || !user) return;
+    if (isBootstrappedOwner || !user.emailVerified || !user.email) return;
+    if (profile && (profile.role === "admin" || profile.role === "rider")) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const idToken = await user.getIdToken();
+        if (cancelled) return;
+        await fetch("/api/auth/claim-invite", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+          },
+        });
+      } catch {
+        // Non-blocking: normal customer accounts simply have no invite
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [configured, loading, user, isBootstrappedOwner, profile]);
 
   async function signInWithGoogle(): Promise<User | null> {
     if (!configured) return null;

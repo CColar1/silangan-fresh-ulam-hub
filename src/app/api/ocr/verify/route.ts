@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
 import { createWorker } from "tesseract.js";
+import { isBootstrappedOwnerEmail } from "@/lib/admin-emails";
 import { getFirebaseAdmin, verifyFirebaseIdToken } from "@/lib/firebase/admin";
 import { COLLECTIONS, DOC_IDS } from "@/lib/firebase/collections";
 import { evaluateOcrResult, normalizeRefNumber } from "@/lib/ocr-logic";
@@ -192,7 +193,7 @@ export async function POST(request: Request) {
         return jsonNoStore({ error: "Authentication expired. Please sign in again." }, 401);
       }
       rateLimitActorKey = `uid:${decoded.uid}`;
-      isAdminClaim = decoded.email === "colarchrslie@gmail.com" && decoded.email_verified === true;
+      isAdminClaim = isBootstrappedOwnerEmail(decoded.email) && decoded.email_verified === true;
       if (!isAdminClaim) {
         const userDoc = await db.collection(COLLECTIONS.USERS).doc(decoded.uid).get();
         const userData = userDoc.exists ? userDoc.data() : null;

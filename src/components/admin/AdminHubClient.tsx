@@ -28,6 +28,7 @@ import {
 } from "firebase/firestore";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useStorefrontData } from "@/hooks/useStorefrontData";
+import { isBootstrappedOwnerEmail } from "@/lib/admin-emails";
 import { DEMO_ADMIN_ORDERS, DEMO_DELIVERY_STOPS } from "@/lib/demo-ops";
 import { getFirebaseServices, isFirebaseConfigured } from "@/lib/firebase/client";
 import { COLLECTIONS, DOC_IDS } from "@/lib/firebase/collections";
@@ -55,6 +56,7 @@ import type {
   Order,
   QuarterlyRolloverMeta,
   UserProfile,
+  UserRole,
 } from "@/types";
 import { AdminReportsPanel } from "./AdminReportsPanel";
 import {
@@ -154,6 +156,11 @@ export function AdminHubClient() {
   const [cleanSlateProcessing, setCleanSlateProcessing] = useState<boolean>(false);
   const [cleanSlateError, setCleanSlateError] = useState<string | null>(null);
   const autoPromptCheckedRef = useRef<boolean>(false);
+
+  // Staff invite & role management state
+  const [inviteEmailDraft, setInviteEmailDraft] = useState<string>("");
+  const [inviteRoleDraft, setInviteRoleDraft] = useState<"admin" | "rider">("admin");
+  const [savingInvite, setSavingInvite] = useState<boolean>(false);
 
   useEffect(() => {
     setMenuItems(liveMenu);
@@ -465,6 +472,81 @@ export function AdminHubClient() {
     exportProposalBundle(cleanSlateProposal);
     setCleanSlateProposal(null);
     notify("Exported CSV + JSON backup. No records were deleted.");
+  }
+
+  async function handleInviteStaff() {
+    const email = inviteEmailDraft.trim().toLowerCase();
+    if (!/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(email)) {
+      notify("Please enter a valid Google email address.");
+      return;
+    }
+
+    setSavingInvite(true);
+    try {
+      if (configured && user) {
+        const { db } = getFirebaseServices();
+        // If user already signed in previously, promote their /users/{uid} doc immediately too
+        const existingMember = staff.find(
+          (m) => (m.email ?? "").trim().toLowerCase() === email
+        );
+        if (existingMember && !isBootstrappedOwnerEmail(existingMember.email)) {
+          await updateDoc(doc(db, COLLECTIONS.USERS, existingMember.uid), {
+            role: inviteRoleDraft,
+            active: true,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await setDoc(doc(db, COLLECTIONS.STAFF_INVITES, email), {
+          email,
+          role: inviteRoleDraft,
+          active: true,
+          claimed: Boolean(existingMember),
+          ...(existingMember ? { claimedUid: existingMember.uid } : {}),
+          invitedBy: user.email ?? user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      setInviteEmailDraft("");
+      notify(
+        `Granted ${inviteRoleDraft.toUpperCase()} access to ${email}. They can sign in with Google at /admin or /delivery.`
+      );
+    } catch (err) {
+      notify(`Could not invite staff: ${err instanceof Error ? err.message : "error"}`);
+    } finally {
+      setSavingInvite(false);
+    }
+  }
+
+  async function handleUpdateStaffAccess(
+    member: UserProfile,
+    nextRole: UserRole,
+    nextActive: boolean
+  ) {
+    if (isBootstrappedOwnerEmail(member.email)) return;
+    const prevStaff = staff;
+    setStaff((prev) =>
+      prev.map((m) =>
+        m.uid === member.uid ? { ...m, role: nextRole, active: nextActive } : m
+      )
+    );
+    if (configured && user) {
+      try {
+        const { db } = getFirebaseServices();
+        await updateDoc(doc(db, COLLECTIONS.USERS, member.uid), {
+          role: nextRole,
+          active: nextActive,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        setStaff(prevStaff);
+        notify(`Could not update staff role: ${err instanceof Error ? err.message : "error"}`);
+        return;
+      }
+    }
+    notify(
+      `Updated ${member.email ?? member.name}: ${nextRole.toUpperCase()} (${nextActive ? "Active" : "Revoked"}).`
+    );
   }
 
   async function handleDismissCleanSlate(skipQuarter: boolean) {
@@ -1675,28 +1757,96 @@ export function AdminHubClient() {
             ))}
           </section>
 
-          <section className="space-y-2 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
-            <h2 className="text-base font-extrabold text-[#1F2421]">Staff Roles (Admin / Rider)</h2>
-            {staff.map((member) => (
-              <div
-                key={member.uid}
-                className="flex items-center justify-between rounded-xl bg-[#FAF8F5] px-3 py-2.5 text-xs"
+          <section className="space-y-3 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
+            <div>
+              <h2 className="text-base font-extrabold text-[#1F2421]">
+                Staff Roles &amp; Co-Owner Access
+              </h2>
+              <p className="mt-0.5 text-xs text-[#525B56]">
+                Grant revocable Admin (Merchant Hub + Rider) or Rider-only access by Google email.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="email"
+                value={inviteEmailDraft}
+                onChange={(e) => setInviteEmailDraft(e.target.value)}
+                placeholder="teammate@gmail.com"
+                className="min-h-11 flex-1 rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3 text-xs font-semibold text-[#1F2421]"
+              />
+              <select
+                aria-label="Invite role"
+                value={inviteRoleDraft}
+                onChange={(e) => setInviteRoleDraft(e.target.value as "admin" | "rider")}
+                className="min-h-11 rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3 text-xs font-bold text-[#1F2421]"
               >
-                <div>
-                  <p className="font-bold text-[#1F2421]">{member.name}</p>
-                  <p className="text-[#525B56]">{member.email ?? member.phone}</p>
-                </div>
-                <span
-                  className={`rounded-full px-2.5 py-1 font-extrabold uppercase ${
-                    member.role === "admin"
-                      ? "bg-[#FCEEE8] text-[#C24914]"
-                      : "bg-[#E8F6F0] text-[#0F8A5F]"
-                  }`}
-                >
-                  {member.role}
-                </span>
-              </div>
-            ))}
+                <option value="admin">Full Admin</option>
+                <option value="rider">Rider Only</option>
+              </select>
+              <button
+                type="button"
+                disabled={savingInvite || !inviteEmailDraft.trim()}
+                onClick={() => void handleInviteStaff()}
+                className="min-h-11 rounded-xl bg-[#0F8A5F] px-4 text-xs font-extrabold text-white disabled:opacity-45"
+              >
+                {savingInvite ? "Saving…" : "Grant Access"}
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {staff.map((member) => {
+                const isPrimaryOwner = isBootstrappedOwnerEmail(member.email);
+                return (
+                  <div
+                    key={member.uid}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FAF8F5] px-3 py-2.5 text-xs"
+                  >
+                    <div>
+                      <p className="font-bold text-[#1F2421]">{member.name}</p>
+                      <p className="text-[#525B56]">{member.email ?? member.phone}</p>
+                    </div>
+                    {isPrimaryOwner ? (
+                      <span className="rounded-full bg-[#FCEEE8] px-2.5 py-1 font-extrabold uppercase text-[#C24914]">
+                        Primary Owner
+                      </span>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          aria-label={`Role for ${member.email ?? member.name}`}
+                          value={member.role}
+                          onChange={(e) =>
+                            void handleUpdateStaffAccess(
+                              member,
+                              e.target.value as UserRole,
+                              member.active
+                            )
+                          }
+                          className="rounded-lg border border-[#E7E2D9] bg-white px-2 py-1 text-xs font-bold text-[#1F2421]"
+                        >
+                          <option value="admin">Admin</option>
+                          <option value="rider">Rider</option>
+                          <option value="customer">Customer</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleUpdateStaffAccess(member, member.role, !member.active)
+                          }
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold ${
+                            member.active
+                              ? "bg-[#E8F6F0] text-[#0F8A5F]"
+                              : "bg-[#FEE2E2] text-[#991B1B]"
+                          }`}
+                        >
+                          {member.active ? "Active" : "Revoked"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </section>
         </div>
       )}

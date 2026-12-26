@@ -1,4 +1,5 @@
 import { FieldValue } from "firebase-admin/firestore";
+import { isBootstrappedOwnerEmail } from "@/lib/admin-emails";
 import { getFirebaseAdmin, verifyFirebaseIdToken } from "@/lib/firebase/admin";
 import { COLLECTIONS, DOC_IDS } from "@/lib/firebase/collections";
 import {
@@ -12,7 +13,6 @@ import {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const OWNER_EMAIL = "colarchrslie@gmail.com";
 const VALID_DOC_ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
 const VALID_QUARTER_KEY_RE = /^(\d{4}-Q[1-4]|MANUAL_CLEAN_SLATE)$/;
 
@@ -58,7 +58,7 @@ export async function POST(request: Request) {
 
     // Verify admin privileges strictly on the server
     const isBootstrappedOwner =
-      decoded.email === OWNER_EMAIL && decoded.email_verified === true;
+      isBootstrappedOwnerEmail(decoded.email) && decoded.email_verified === true;
     let isAdmin = isBootstrappedOwner;
     if (!isAdmin) {
       const userSnap = await db.collection(COLLECTIONS.USERS).doc(decoded.uid).get();
