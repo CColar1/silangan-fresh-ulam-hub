@@ -37,6 +37,7 @@ import {
   buildMapsNavigateUrl,
   buildRiderSmsHref,
   compressPodImage,
+  compressPodToDataUrl,
 } from "@/lib/rider-utils";
 import { getActiveCutoffSchedule } from "@/lib/time";
 import type { DeliveryIssueReason, DeliveryStop, DeliveryZoneId } from "@/types";
@@ -74,6 +75,7 @@ export function RiderPortalClient() {
 
   // POD camera capture state
   const [capturingStopId, setCapturingStopId] = useState<string | null>(null);
+  const capturingStopIdRef = useRef<string | null>(null);
   const [uploadingPod, setUploadingPod] = useState(false);
   const podInputRef = useRef<HTMLInputElement>(null);
 
@@ -279,26 +281,98 @@ export function RiderPortalClient() {
   }
 
   function triggerPodCapture(orderId: string) {
+    capturingStopIdRef.current = orderId;
     setCapturingStopId(orderId);
     podInputRef.current?.click();
+  }
+
+  async function saveStopDelivered(targetOrderId: string, podUrl?: string) {
+    const { db } = getFirebaseServices();
+    const stopUpdate: Record<string, unknown> = {
+      fulfillmentStatus: "delivered",
+      deliveredAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (podUrl) {
+      stopUpdate.podPhotoUrl = podUrl;
+    }
+
+    await updateDoc(doc(db, COLLECTIONS.DELIVERY_STOPS, targetOrderId), stopUpdate);
+
+    // When owner/admin completes drop-off, keep orders/{orderId} in sync too (best-effort)
+    if (role === "admin") {
+      try {
+        const orderUpdate: Record<string, unknown> = {
+          fulfillmentStatus: "delivered",
+          "delivery.deliveredAt": serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (podUrl) {
+          orderUpdate["delivery.podPhotoUrl"] = podUrl;
+        }
+        await updateDoc(doc(db, COLLECTIONS.ORDERS, targetOrderId), orderUpdate);
+      } catch {
+        // Non-blocking: /track and Rider Portal read live status from delivery_stops
+      }
+    }
+  }
+
+  async function handleCompleteWithoutPhoto(orderId: string) {
+    setCapturingStopId(orderId);
+    setUploadingPod(true);
+    setFeedback(null);
+
+    try {
+      if (!configured || !user) {
+        setStops((prev) =>
+          prev.map((s) =>
+            s.orderId === orderId
+              ? {
+                  ...s,
+                  fulfillmentStatus: "delivered",
+                  riderId: "demo-rider",
+                  deliveredAt: new Date().toISOString(),
+                }
+              : s
+          )
+        );
+        setFeedback(`Drop-off confirmed for ${orderId}.`);
+        return;
+      }
+
+      await saveStopDelivered(orderId);
+      setFeedback(`Drop-off confirmed for ${orderId}.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Unknown error";
+      setFeedback(`Could not confirm drop-off: ${msg}`);
+    } finally {
+      setUploadingPod(false);
+      setCapturingStopId(null);
+      capturingStopIdRef.current = null;
+    }
   }
 
   async function handlePodFileSelected(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
-    const targetOrderId = capturingStopId;
+    const targetOrderId = capturingStopIdRef.current ?? capturingStopId;
     if (!file || !targetOrderId) return;
 
     setUploadingPod(true);
     setFeedback(null);
 
     try {
-      const compressedBlob = await compressPodImage(file, 1024, 0.72);
       const stop = stops.find((s) => s.orderId === targetOrderId);
       const dateStr = stop?.deliveryDate ?? activeDeliveryDate;
 
       if (!configured || !user) {
-        const previewUrl = URL.createObjectURL(compressedBlob);
+        let previewUrl: string | undefined;
+        try {
+          const compressedBlob = await compressPodImage(file, 1024, 0.72);
+          previewUrl = URL.createObjectURL(compressedBlob);
+        } catch {
+          previewUrl = undefined;
+        }
         setStops((prev) =>
           prev.map((s) =>
             s.orderId === targetOrderId
@@ -307,33 +381,58 @@ export function RiderPortalClient() {
                   fulfillmentStatus: "delivered",
                   riderId: "demo-rider",
                   deliveredAt: new Date().toISOString(),
-                  podPhotoUrl: previewUrl,
+                  ...(previewUrl ? { podPhotoUrl: previewUrl } : {}),
                 }
               : s
           )
         );
-        setFeedback(`Drop-off complete for ${targetOrderId} (compressed POD: ${Math.round(compressedBlob.size / 1024)} KB).`);
+        setFeedback(`Drop-off complete for ${targetOrderId}.`);
         return;
       }
 
-      const { db, storage } = getFirebaseServices();
-      const storageRef = ref(storage, STORAGE_PATHS.deliveryPod(dateStr, targetOrderId));
-      await uploadBytes(storageRef, compressedBlob, { contentType: "image/jpeg" });
-      const podUrl = await getDownloadURL(storageRef);
+      let podUrl: string | undefined;
+      let savedMode: "storage" | "inline" | "none" = "none";
 
-      await updateDoc(doc(db, COLLECTIONS.DELIVERY_STOPS, targetOrderId), {
-        fulfillmentStatus: "delivered",
-        deliveredAt: serverTimestamp(),
-        podPhotoUrl: podUrl,
-        updatedAt: serverTimestamp(),
-      });
+      // 1. Try Firebase Storage first (with fast 5s timeout so Starter Tier without Storage falls back immediately)
+      try {
+        const compressedBlob = await compressPodImage(file, 1024, 0.72);
+        const { storage } = getFirebaseServices();
+        const storageRef = ref(storage, STORAGE_PATHS.deliveryPod(dateStr, targetOrderId));
+        podUrl = await Promise.race<string>([
+          uploadBytes(storageRef, compressedBlob, { contentType: "image/jpeg" }).then(() =>
+            getDownloadURL(storageRef)
+          ),
+          new Promise<never>((_, reject) =>
+            window.setTimeout(() => reject(new Error("Storage upload timed out")), 5000)
+          ),
+        ]);
+        savedMode = "storage";
+      } catch {
+        // 2. Starter Tier fallback: save compact compressed JPEG thumbnail directly in Firestore
+        try {
+          podUrl = await compressPodToDataUrl(file, 140000);
+          savedMode = "inline";
+        } catch {
+          // 3. Final fallback: still complete the drop-off cleanly even if camera image couldn't be decoded
+          podUrl = undefined;
+          savedMode = "none";
+        }
+      }
 
-      setFeedback(`Drop-off verified & POD saved for ${targetOrderId}.`);
-    } catch {
-      setFeedback("POD upload failed. Please retake photo or check mobile data.");
+      await saveStopDelivered(targetOrderId, podUrl);
+
+      if (savedMode === "storage" || savedMode === "inline") {
+        setFeedback(`Drop-off verified & POD photo saved for ${targetOrderId}.`);
+      } else {
+        setFeedback(`Drop-off confirmed for ${targetOrderId} (photo skipped).`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Please check mobile data and retry.";
+      setFeedback(`Could not save drop-off: ${msg}`);
     } finally {
       setUploadingPod(false);
       setCapturingStopId(null);
+      capturingStopIdRef.current = null;
     }
   }
 
@@ -745,7 +844,7 @@ export function RiderPortalClient() {
                       <div className="flex items-center justify-between rounded-xl bg-[#E8F6F0] px-3 py-2.5 text-sm font-extrabold text-[#0F8A5F]">
                         <span className="flex items-center gap-2">
                           <CheckCircle2 className="h-5 w-5" />
-                          Delivered with POD
+                          {stop.podPhotoUrl ? "Delivered with POD" : "Delivered (Confirmed)"}
                         </span>
                         {stop.podPhotoUrl && (
                           <img
@@ -775,7 +874,7 @@ export function RiderPortalClient() {
                           >
                             <Camera className="h-5 w-5" />
                             {uploadingPod && capturingStopId === stop.orderId
-                              ? "Saving POD…"
+                              ? "Saving Drop-Off…"
                               : "Complete Drop-Off"}
                           </button>
                           <button
@@ -787,6 +886,15 @@ export function RiderPortalClient() {
                             Issue
                           </button>
                         </div>
+                        <button
+                          type="button"
+                          disabled={uploadingPod && capturingStopId === stop.orderId}
+                          onClick={() => void handleCompleteWithoutPhoto(stop.orderId)}
+                          className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl border-2 border-[#0F8A5F]/30 bg-[#E8F6F0]/60 px-3 text-xs font-extrabold text-[#0F8A5F] transition active:scale-[0.99] disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="h-4 w-4" />
+                          Confirm Delivered Without Photo
+                        </button>
                       </div>
                     )}
                   </article>

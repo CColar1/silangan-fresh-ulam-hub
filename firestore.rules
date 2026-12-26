@@ -169,6 +169,12 @@ service cloud.firestore {
         && url[('https://firebasestorage.googleapis.com/v0/b/fresh-tracker-b3zd3.firebasestorage.app/o/pod%2F' + deliveryDate + '%2F' + orderId + '.jpg?').size():url.size()].matches('^alt=media(&[a-zA-Z0-9_=&%-]+)?$');
     }
 
+    function isValidPodDataUrl(val) {
+      return val is string
+        && val.size() <= 150000
+        && hasPrefix(val, 'data:image/jpeg;base64,');
+    }
+
     function isValidYmdDate(val) {
       return val is string && val.matches("^\\d{4}-\\d{2}-\\d{2}$");
     }
@@ -413,7 +419,7 @@ service cloud.firestore {
         && isOptionalString(d, 'riderId', 128)
         && (!('dispatchedAt' in d) || d.dispatchedAt is timestamp)
         && (!('deliveredAt' in d) || d.deliveredAt is timestamp)
-        && (!('podPhotoUrl' in d) || isValidHttpsUrl(d.podPhotoUrl))
+        && (!('podPhotoUrl' in d) || isValidHttpsUrl(d.podPhotoUrl) || isValidPodDataUrl(d.podPhotoUrl))
         && (!('issueReason' in d) || d.issueReason in ['customer_unreachable', 'gate_locked_guard_hold', 'wrong_pin', 'other'])
         && isOptionalString(d, 'issueNote', 300);
     }
@@ -517,7 +523,7 @@ service cloud.firestore {
         && data.riderId is string && data.riderId.size() <= 128
         && (!('dispatchedAt' in data) || data.dispatchedAt is timestamp)
         && (!('deliveredAt' in data) || data.deliveredAt is timestamp)
-        && (!('podPhotoUrl' in data) || isValidHttpsUrl(data.podPhotoUrl))
+        && (!('podPhotoUrl' in data) || isValidHttpsUrl(data.podPhotoUrl) || isValidPodDataUrl(data.podPhotoUrl))
         && (!('issueReason' in data) || data.issueReason in ['customer_unreachable', 'gate_locked_guard_hold', 'wrong_pin', 'other'])
         && isOptionalString(data, 'issueNote', 300)
         && data.updatedAt is timestamp;
@@ -546,8 +552,16 @@ service cloud.firestore {
         && 'deliveredAt' in newData
         && newData.deliveredAt == request.time
         && newData.updatedAt == request.time
-        && 'podPhotoUrl' in newData
-        && isValidPodStorageUrl(newData.podPhotoUrl, oldData.deliveryDate, orderId)
+        && (
+          !('podPhotoUrl' in newData.diff(oldData).affectedKeys())
+          || (
+            'podPhotoUrl' in newData
+            && (
+              isValidPodStorageUrl(newData.podPhotoUrl, oldData.deliveryDate, orderId)
+              || isValidPodDataUrl(newData.podPhotoUrl)
+            )
+          )
+        )
       ) || (
         oldData.fulfillmentStatus == 'out_for_delivery'
         && newData.fulfillmentStatus == 'issue'

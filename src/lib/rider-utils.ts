@@ -51,6 +51,66 @@ export async function compressPodImage(
   });
 }
 
+/**
+ * Produces a compact JPEG Data URL (data:image/jpeg;base64,...) strictly under
+ * maxChars so Proof of Delivery thumbnails still work on free Starter Tier
+ * projects where Firebase Storage buckets are not provisioned.
+ */
+export async function compressPodToDataUrl(
+  file: File,
+  maxChars = 140000
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const attempts: Array<{ maxWidth: number; quality: number }> = [
+        { maxWidth: 480, quality: 0.65 },
+        { maxWidth: 380, quality: 0.55 },
+        { maxWidth: 300, quality: 0.48 },
+        { maxWidth: 240, quality: 0.42 },
+      ];
+
+      for (const { maxWidth, quality } of attempts) {
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const targetWidth = Math.max(1, Math.round(img.width * scale));
+        const targetHeight = Math.max(1, Math.round(img.height * scale));
+
+        const canvas = document.createElement("canvas");
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          reject(new Error("Canvas context unavailable for POD thumbnail."));
+          return;
+        }
+
+        ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+        const dataUrl = canvas.toDataURL("image/jpeg", quality);
+        if (
+          dataUrl.startsWith("data:image/jpeg;base64,") &&
+          dataUrl.length <= maxChars
+        ) {
+          resolve(dataUrl);
+          return;
+        }
+      }
+
+      reject(new Error("Compressed POD thumbnail exceeded size limit."));
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("Could not decode camera photo."));
+    };
+
+    img.src = objectUrl;
+  });
+}
+
 export function buildMapsNavigateUrl(
   houseAddress: string,
   subdivision: string,
