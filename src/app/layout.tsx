@@ -13,8 +13,8 @@ const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim() || "http://localhost:3000
 export const metadata: Metadata = {
   metadataBase: new URL(appUrl),
   title: {
-    default: "Silangan Fresh • Ulam Hub",
-    template: "%s | Silangan Fresh • Ulam Hub",
+    default: "Silangan Fresh",
+    template: "%s | Silangan Fresh",
   },
   description:
     "Fresh 3:00 AM palengke Ready-to-Cook & Ready-to-Eat vacuum-sealed ulam delivery for Barangay Silangan, San Mateo, Rizal.",

@@ -8,11 +8,11 @@ import type {
 } from "@/types";
 
 export const SEED_STORE_SETTINGS: Omit<StoreSettings, "updatedAt"> = {
-  businessName: "Silangan Fresh • Ulam Hub",
+  businessName: "Silangan Fresh",
   tagline: "3:00 AM palengke cuts, washed, portioned & vacuum-sealed for Barangay Silangan.",
   barangay: "Barangay Silangan, San Mateo, Rizal",
   qrPhStorageUrl: "/images/qrph-placeholder.svg",
-  qrPhAccountName: "Silangan Fresh • Ulam Hub",
+  qrPhAccountName: "Silangan Fresh",
   cutoffTimePht: "19:30",
   deliveryZones: {
     east: {

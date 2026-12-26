@@ -179,7 +179,7 @@ export function AuthActionClient() {
           </div>
           <div>
             <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#0F8A5F]">
-              Silangan Fresh • Ulam Hub
+              Silangan Fresh
             </p>
             <h1 className="text-lg font-extrabold text-[#1F2421]">
               {mode === "verifyEmail"

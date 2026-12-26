@@ -3,8 +3,8 @@ import type { Metadata } from "next";
 import { AuthActionClient } from "@/components/auth/AuthActionClient";
 
 export const metadata: Metadata = {
-  title: "Account Recovery • Silangan Fresh • Ulam Hub",
-  description: "Reset your password or verify your email for Silangan Fresh • Ulam Hub.",
+  title: "Account Recovery • Silangan Fresh",
+  description: "Reset your password or verify your email for Silangan Fresh.",
   robots: {
     index: false,
     follow: false,
