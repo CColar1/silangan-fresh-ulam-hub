@@ -18,10 +18,12 @@ import {
   RefreshCw,
   ShoppingBag,
   Trash2,
+  UserRound,
   XCircle,
 } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import type { TrackedOrderView } from "@/app/api/orders/track/route";
+import { formatAuthError } from "@/lib/auth-errors";
 import {
   buildTrackingPath,
   clearSavedGuestOrders,
@@ -147,6 +149,7 @@ export function OrderTrackerClient() {
   const [error, setError] = useState<string | null>(null);
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
   const [lastRefreshed, setLastRefreshed] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
 
   const loadOrders = useCallback(
     async (isManual = false) => {
@@ -303,6 +306,18 @@ export function OrderTrackerClient() {
     setOrders([]);
   }
 
+  async function handleGoogleSignIn() {
+    setError(null);
+    setSigningIn(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setError(formatAuthError(err));
+    } finally {
+      setSigningIn(false);
+    }
+  }
+
   return (
     <main className="mx-auto max-w-2xl space-y-4 px-4 py-5 pb-16">
       {/* Top Bar */}
@@ -344,14 +359,23 @@ export function OrderTrackerClient() {
             <p className="truncate text-xs font-semibold text-[#1F2421]">
               Account: <strong>{user.email ?? user.displayName ?? "Signed-in Customer"}</strong>
             </p>
-            <button
-              type="button"
-              onClick={() => void signOut()}
-              className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#E7E2D9] bg-white px-2.5 text-[11px] font-bold text-[#525B56] hover:text-[#1F2421]"
-            >
-              <LogOut className="h-3 w-3" />
-              Sign Out
-            </button>
+            <div className="flex items-center gap-1.5">
+              <Link
+                href="/account"
+                className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#0F8A5F]/30 bg-white px-2.5 text-[11px] font-bold text-[#0F8A5F] hover:bg-[#E8F6F0]"
+              >
+                <UserRound className="h-3 w-3" />
+                Profile
+              </Link>
+              <button
+                type="button"
+                onClick={() => void signOut()}
+                className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#E7E2D9] bg-white px-2.5 text-[11px] font-bold text-[#525B56] hover:text-[#1F2421]"
+              >
+                <LogOut className="h-3 w-3" />
+                Sign Out
+              </button>
+            </div>
           </div>
         ) : configured && !authLoading ? (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#0F8A5F]/20 bg-[#FAF8F5] px-3 py-2.5">
@@ -360,11 +384,12 @@ export function OrderTrackerClient() {
             </p>
             <button
               type="button"
-              onClick={() => void signInWithGoogle()}
-              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#0F8A5F] px-3 text-xs font-bold text-white"
+              disabled={signingIn}
+              onClick={() => void handleGoogleSignIn()}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#0F8A5F] px-3 text-xs font-bold text-white disabled:opacity-55"
             >
               <LogIn className="h-3.5 w-3.5" />
-              Sign in with Google
+              {signingIn ? "Signing In…" : "Sign in with Google"}
             </button>
           </div>
         ) : null}

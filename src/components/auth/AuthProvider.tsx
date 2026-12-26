@@ -1,6 +1,14 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   GoogleAuthProvider,
   onAuthStateChanged,
@@ -10,7 +18,7 @@ import {
   signOut as firebaseSignOut,
   type User,
 } from "firebase/auth";
-import { doc, onSnapshot } from "firebase/firestore";
+import { doc, getDoc, onSnapshot, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
 import {
   configureFirebaseClient,
   getFirebaseServices,
@@ -19,7 +27,13 @@ import {
 } from "@/lib/firebase/client";
 import { isBootstrappedOwnerEmail } from "@/lib/admin-emails";
 import { COLLECTIONS } from "@/lib/firebase/collections";
-import type { UserProfile, UserRole } from "@/types";
+import type { SavedCustomerAddress, UserProfile, UserRole } from "@/types";
+
+export interface SaveCustomerProfileInput {
+  name: string;
+  phone: string;
+  savedAddress?: SavedCustomerAddress;
+}
 
 interface AuthContextValue {
   user: User | null;
@@ -31,6 +45,10 @@ interface AuthContextValue {
   signInWithGoogle: () => Promise<User | null>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
+  saveCustomerProfile: (
+    input: SaveCustomerProfileInput,
+    overrideUser?: User | null
+  ) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -44,8 +62,45 @@ const AuthContext = createContext<AuthContextValue>({
   signInWithGoogle: async () => null,
   signInWithEmail: async () => {},
   sendPasswordReset: async () => {},
+  saveCustomerProfile: async () => {},
   signOut: async () => {},
 });
+
+function sanitizeSavedAddress(addr?: SavedCustomerAddress): SavedCustomerAddress | undefined {
+  if (!addr) return undefined;
+  const houseAddress = addr.houseAddress.trim().slice(0, 200);
+  const subdivision = addr.subdivision.trim().slice(0, 120);
+  const landmarkNotes = addr.landmarkNotes.trim().slice(0, 300);
+
+  let cleanLoc: SavedCustomerAddress["location"] = undefined;
+  if (
+    addr.location &&
+    Number.isFinite(addr.location.lat) &&
+    Number.isFinite(addr.location.lng) &&
+    addr.location.lat >= -90 &&
+    addr.location.lat <= 90 &&
+    addr.location.lng >= -180 &&
+    addr.location.lng <= 180
+  ) {
+    cleanLoc = {
+      lat: addr.location.lat,
+      lng: addr.location.lng,
+      ...(typeof addr.location.accuracyMeters === "number" &&
+      Number.isFinite(addr.location.accuracyMeters) &&
+      addr.location.accuracyMeters >= 0 &&
+      addr.location.accuracyMeters <= 50000
+        ? { accuracyMeters: Math.round(addr.location.accuracyMeters) }
+        : {}),
+    };
+  }
+
+  return {
+    houseAddress,
+    subdivision,
+    landmarkNotes,
+    ...(cleanLoc ? { location: cleanLoc } : {}),
+  };
+}
 
 export function AuthProvider({
   children,
@@ -60,12 +115,15 @@ export function AuthProvider({
   const configured = isFirebaseConfigured();
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profileResolved, setProfileResolved] = useState<boolean>(!configured);
   const [claimRole, setClaimRole] = useState<UserRole | null>(null);
   const [loading, setLoading] = useState<boolean>(configured);
+  const bootstrappedUidRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!configured) {
       setLoading(false);
+      setProfileResolved(true);
       return;
     }
 
@@ -83,9 +141,13 @@ export function AuthProvider({
       if (!firebaseUser) {
         setProfile(null);
         setClaimRole(null);
+        setProfileResolved(true);
+        bootstrappedUidRef.current = null;
         setLoading(false);
         return;
       }
+
+      setProfileResolved(false);
 
       try {
         const tokenResult = await firebaseUser.getIdTokenResult();
@@ -108,10 +170,12 @@ export function AuthProvider({
           } else {
             setProfile(null);
           }
+          setProfileResolved(true);
           setLoading(false);
         },
         () => {
           setProfile(null);
+          setProfileResolved(true);
           setLoading(false);
         }
       );
@@ -134,37 +198,132 @@ export function AuthProvider({
 
   const active = isBootstrappedOwner ? true : profile ? profile.active : true;
 
-  // Automatically claim any pending staff/admin invite for verified emails
+  // Automatically claim any pending staff invite AND ensure every signed-in customer
+  // has a persisted `/users/{uid}` profile document in Firestore.
   useEffect(() => {
-    if (!configured || loading || !user) return;
-    if (isBootstrappedOwner || !user.emailVerified || !user.email) return;
-    if (profile && (profile.role === "admin" || profile.role === "rider")) return;
+    if (!configured || loading || !profileResolved || !user) return;
+    if (bootstrappedUidRef.current === user.uid) return;
+    bootstrappedUidRef.current = user.uid;
 
     let cancelled = false;
     (async () => {
+      let claimedStaffInvite = false;
+
+      // 1. Check for any pending staff/admin invite first (verified emails only)
+      if (
+        !isBootstrappedOwner &&
+        user.emailVerified &&
+        user.email &&
+        (!profile || (profile.role !== "admin" && profile.role !== "rider"))
+      ) {
+        try {
+          const idToken = await user.getIdToken();
+          if (cancelled) return;
+          const res = await fetch("/api/auth/claim-invite", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${idToken}`,
+            },
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { claimed?: boolean };
+            claimedStaffInvite = Boolean(data.claimed);
+          }
+        } catch {
+          // Non-blocking: normal customer accounts simply have no invite
+        }
+      }
+
+      if (cancelled || claimedStaffInvite || profile) return;
+
+      // 2. Provision initial `/users/{uid}` profile doc for first-time signed-in customers
       try {
-        const idToken = await user.getIdToken();
-        if (cancelled) return;
-        await fetch("/api/auth/claim-invite", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${idToken}`,
-          },
+        const { db } = getFirebaseServices();
+        const userRef = doc(db, COLLECTIONS.USERS, user.uid);
+        const snap = await getDoc(userRef);
+        if (cancelled || snap.exists()) return;
+
+        const fallbackName =
+          user.displayName?.trim() ||
+          (user.email ? user.email.split("@")[0] : "") ||
+          "Silangan Customer";
+
+        await setDoc(userRef, {
+          uid: user.uid,
+          name: fallbackName.slice(0, 100),
+          phone: "",
+          ...(user.email && user.emailVerified ? { email: user.email } : {}),
+          role: isBootstrappedOwner ? "admin" : "customer",
+          active: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
         });
       } catch {
-        // Non-blocking: normal customer accounts simply have no invite
+        // Non-blocking: user can still save profile manually from /account or /checkout
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [configured, loading, user, isBootstrappedOwner, profile]);
+  }, [configured, loading, profileResolved, user, isBootstrappedOwner, profile]);
+
+  const saveCustomerProfile = useCallback(
+    async (input: SaveCustomerProfileInput, overrideUser?: User | null) => {
+      if (!configured) return;
+      const targetUser = overrideUser !== undefined ? overrideUser : user;
+      if (!targetUser) {
+        throw new Error("Please sign in to save your profile.");
+      }
+
+      const cleanName = input.name.trim().slice(0, 100);
+      if (!cleanName) {
+        throw new Error("Please enter your name.");
+      }
+      const cleanPhone = input.phone.trim().slice(0, 30);
+      const cleanAddress = sanitizeSavedAddress(input.savedAddress);
+
+      const { db } = getFirebaseServices();
+      const userRef = doc(db, COLLECTIONS.USERS, targetUser.uid);
+      const snap = await getDoc(userRef);
+
+      if (snap.exists()) {
+        const updatePayload: Record<string, unknown> = {
+          name: cleanName,
+          phone: cleanPhone,
+          updatedAt: serverTimestamp(),
+        };
+        if (cleanAddress) {
+          updatePayload.savedAddress = cleanAddress;
+        }
+        await updateDoc(userRef, updatePayload);
+      } else {
+        const ownerMatch =
+          isBootstrappedOwnerEmail(targetUser.email) && targetUser.emailVerified === true;
+        const createPayload: Record<string, unknown> = {
+          uid: targetUser.uid,
+          name: cleanName,
+          phone: cleanPhone,
+          ...(targetUser.email && targetUser.emailVerified ? { email: targetUser.email } : {}),
+          role: ownerMatch ? "admin" : "customer",
+          active: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (cleanAddress) {
+          createPayload.savedAddress = cleanAddress;
+        }
+        await setDoc(userRef, createPayload);
+      }
+    },
+    [configured, user]
+  );
 
   async function signInWithGoogle(): Promise<User | null> {
     if (!configured) return null;
     const { auth } = getFirebaseServices();
     const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
     const result = await signInWithPopup(auth, provider);
     return result.user;
   }
@@ -213,6 +372,7 @@ export function AuthProvider({
         signInWithGoogle,
         signInWithEmail,
         sendPasswordReset,
+        saveCustomerProfile,
         signOut,
       }}
     >

@@ -32,6 +32,7 @@ import {
 } from "@/components/checkout/ShareLocationField";
 import { CutoffCountdownBanner } from "@/components/storefront/CutoffCountdownBanner";
 import { useStorefrontData } from "@/hooks/useStorefrontData";
+import { formatAuthError } from "@/lib/auth-errors";
 import {
   matchDishForDeepLink,
   parseCheckoutSearchParams,
@@ -75,7 +76,7 @@ export function CheckoutClient({
     initialSettings,
     initialMenuItems,
   });
-  const { user, profile, configured, signInWithGoogle } = useAuth();
+  const { user, profile, configured, signInWithGoogle, saveCustomerProfile } = useAuth();
   const {
     items,
     subtotal,
@@ -91,11 +92,13 @@ export function CheckoutClient({
 
   const [name, setName] = useState(profile?.name ?? user?.displayName ?? "");
   const [phone, setPhone] = useState(profile?.phone ?? "");
-  const [location, setLocation] = useState<CustomerLocationPin | null>(null);
-  const [houseAddress, setHouseAddress] = useState("");
-  const [subdivision, setSubdivision] = useState("");
+  const [location, setLocation] = useState<CustomerLocationPin | null>(
+    profile?.savedAddress?.location ?? null
+  );
+  const [houseAddress, setHouseAddress] = useState(profile?.savedAddress?.houseAddress ?? "");
+  const [subdivision, setSubdivision] = useState(profile?.savedAddress?.subdivision ?? "");
   const [showManualAddress, setShowManualAddress] = useState(false);
-  const [landmarkNotes, setLandmarkNotes] = useState("");
+  const [landmarkNotes, setLandmarkNotes] = useState(profile?.savedAddress?.landmarkNotes ?? "");
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("qrph");
 
   const [copiedAmount, setCopiedAmount] = useState(false);
@@ -111,6 +114,39 @@ export function CheckoutClient({
   const [createdOrder, setCreatedOrder] = useState<CreatedOrderReceipt | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const deepLinkAppliedRef = useRef(false);
+  const prefilledKeyRef = useRef<string | null>(null);
+
+  // Auto-populate customer delivery fields once Firebase Auth / profile loads asynchronously
+  useEffect(() => {
+    if (!user) {
+      prefilledKeyRef.current = null;
+      return;
+    }
+    const nextKey = `${user.uid}:${profile ? "profile" : "auth"}`;
+    if (prefilledKeyRef.current === nextKey) return;
+    prefilledKeyRef.current = nextKey;
+
+    const savedName = profile?.name?.trim() || user.displayName?.trim() || "";
+    const savedPhone = profile?.phone?.trim() || "";
+    const savedAddr = profile?.savedAddress;
+
+    if (savedName) setName((prev) => (prev.trim() ? prev : savedName));
+    if (savedPhone) setPhone((prev) => (prev.trim() ? prev : savedPhone));
+    if (savedAddr?.houseAddress) {
+      setHouseAddress((prev) => (prev.trim() ? prev : savedAddr.houseAddress));
+    }
+    if (savedAddr?.subdivision) {
+      setSubdivision((prev) => (prev ? prev : savedAddr.subdivision));
+    }
+    if (savedAddr?.landmarkNotes) {
+      setLandmarkNotes((prev) => (prev.trim() ? prev : savedAddr.landmarkNotes));
+    }
+    if (savedAddr?.location) {
+      setLocation((prev) => prev ?? savedAddr.location ?? null);
+    } else if (savedAddr?.houseAddress || savedAddr?.subdivision) {
+      setShowManualAddress(true);
+    }
+  }, [user, profile]);
 
   // Pre-fill basket when opened via an AI-generated `/checkout?add=...` link (Claude / ChatGPT)
   useEffect(() => {
@@ -412,6 +448,23 @@ export function CheckoutClient({
           isGuest: true,
           createdAt: new Date().toISOString(),
         });
+      } else if (activeUser) {
+        // Best-effort save customer delivery details so future checkouts pre-fill automatically
+        void saveCustomerProfile(
+          {
+            name: name.trim(),
+            phone: phone.trim(),
+            savedAddress: {
+              houseAddress: houseAddress.trim(),
+              subdivision,
+              landmarkNotes: landmarkNotes.trim(),
+              ...(location ? { location } : {}),
+            },
+          },
+          activeUser
+        ).catch(() => {
+          // Non-blocking: order is already created
+        });
       }
 
       // Cash on Delivery (COD): skip receipt upload & OCR
@@ -434,7 +487,7 @@ export function CheckoutClient({
 
       setUploadProgress(35);
 
-      // 2. Best-effort upload to Firebase Storage (signed-in users only; guests use server OCR directly)
+      // 2. Best-effort upload to Firebase Storage (fast 4s timeout so Starter Tier falls through immediately)
       let downloadUrl = "";
       if (receiptFile && !isGuestOrder && activeUser) {
         try {
@@ -445,24 +498,32 @@ export function CheckoutClient({
             contentType: receiptFile.type,
           });
 
-          downloadUrl = await new Promise<string>((resolve, reject) => {
-            uploadTask.on(
-              "state_changed",
-              (snap) => {
-                const pct = Math.round((snap.bytesTransferred / snap.totalBytes) * 100);
-                setUploadProgress(Math.max(35, Math.min(75, pct)));
-              },
-              (err) => reject(err),
-              async () => {
-                try {
-                  const url = await getDownloadURL(uploadTask.snapshot.ref);
-                  resolve(url);
-                } catch (err) {
-                  reject(err);
+          downloadUrl = await Promise.race<string>([
+            new Promise<string>((resolve, reject) => {
+              uploadTask.on(
+                "state_changed",
+                (snap) => {
+                  const pct = Math.round((snap.bytesTransferred / snap.totalBytes) * 100);
+                  setUploadProgress(Math.max(35, Math.min(75, pct)));
+                },
+                (err) => reject(err),
+                async () => {
+                  try {
+                    const url = await getDownloadURL(uploadTask.snapshot.ref);
+                    resolve(url);
+                  } catch (err) {
+                    reject(err);
+                  }
                 }
-              }
-            );
-          });
+              );
+            }),
+            new Promise<never>((_, reject) => {
+              window.setTimeout(() => {
+                uploadTask.cancel();
+                reject(new Error("Storage upload timed out"));
+              }, 4000);
+            }),
+          ]);
 
           await updateDoc(doc(db, COLLECTIONS.ORDERS, orderId), {
             "payment.receiptUrl": downloadUrl,
@@ -545,8 +606,8 @@ export function CheckoutClient({
         return;
       }
       await executeOrderSubmission({ guestCheckout: false, overrideUser: signedInUser });
-    } catch {
-      setChoiceError("Google sign-in was cancelled. You can retry or complete as a guest.");
+    } catch (err) {
+      setChoiceError(formatAuthError(err));
       setSubmitting(false);
     }
   }

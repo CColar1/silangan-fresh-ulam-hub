@@ -1,3 +1,4 @@
+import type { CustomerLocationPin } from "./order";
 import type { DeliveryZoneId, FirestoreTimestamp } from "./store";
 
 export type UserRole = "admin" | "rider" | "customer";
@@ -5,6 +6,13 @@ export type UserRole = "admin" | "rider" | "customer";
 export interface AuthCustomClaims {
   role?: UserRole;
   active?: boolean;
+}
+
+export interface SavedCustomerAddress {
+  houseAddress: string;
+  subdivision: string;
+  landmarkNotes: string;
+  location?: CustomerLocationPin;
 }
 
 /**
@@ -19,6 +27,8 @@ export interface UserProfile {
   email?: string;
   role: UserRole;
   active: boolean;
+  /** Optional saved Barangay Silangan delivery details for faster repeat checkouts */
+  savedAddress?: SavedCustomerAddress;
   /** Optional rider wave assignment (used for Rider Portal defaults) */
   assignedZones?: DeliveryZoneId[];
   createdAt: FirestoreTimestamp;

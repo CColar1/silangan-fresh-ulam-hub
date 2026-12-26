@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Bike, PackageSearch, ShoppingBag, Sparkles, Store } from "lucide-react";
+import { Bike, PackageSearch, ShoppingBag, Sparkles, Store, UserRound } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useCart } from "@/components/cart/CartProvider";
 import { InstallPromptCard } from "@/components/pwa/InstallPromptCard";
@@ -29,7 +29,7 @@ export function StorefrontClient({
     initialSettings,
     initialMenuItems,
   });
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const { totalItemsCount, totalRtcPouches, totalRtePouches, subtotal } = useCart();
   const [filter, setFilter] = useState<CatalogFilter>("all");
   const [trackedCount, setTrackedCount] = useState(0);
@@ -39,6 +39,10 @@ export function StorefrontClient({
   }, [user]);
 
   const forcedMode: DishMode | null = filter === "all" ? null : filter;
+  const userInitial = (profile?.name || user?.displayName || user?.email || "")
+    .trim()
+    .charAt(0)
+    .toUpperCase();
 
   return (
     <div className="min-h-screen bg-[#FAF8F5] pb-28">
@@ -56,7 +60,26 @@ export function StorefrontClient({
               <p className="mt-0.5 line-clamp-1 text-xs text-[#525B56]">{settings.tagline}</p>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <Link
+                href="/account"
+                aria-label={user ? "My account and profile" : "Sign in"}
+                className={`inline-flex h-12 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-extrabold transition ${
+                  user
+                    ? "border-[#0F8A5F]/35 bg-[#E8F6F0] text-[#0F8A5F]"
+                    : "border-[#E7E2D9] bg-[#FAF8F5] text-[#1F2421] hover:border-[#0F8A5F] hover:text-[#0F8A5F]"
+                }`}
+              >
+                {user && userInitial ? (
+                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#0F8A5F] text-[11px] font-extrabold text-white">
+                    {userInitial}
+                  </span>
+                ) : (
+                  <UserRound className="h-4 w-4 text-[#0F8A5F]" />
+                )}
+                <span className="hidden sm:inline">{user ? "Profile" : "Sign In"}</span>
+              </Link>
+
               <Link
                 href="/track"
                 aria-label="Track your orders"

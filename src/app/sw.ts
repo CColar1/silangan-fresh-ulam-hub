@@ -51,6 +51,7 @@ const runtimeCaching: RuntimeCaching[] = [
         url.pathname === "/llms.txt" ||
         url.pathname === "/llms-full.txt" ||
         url.pathname.startsWith("/assistant") ||
+        url.pathname.startsWith("/account") ||
         url.pathname.startsWith("/auth") ||
         url.pathname.startsWith("/track") ||
         url.pathname.startsWith("/admin") ||
