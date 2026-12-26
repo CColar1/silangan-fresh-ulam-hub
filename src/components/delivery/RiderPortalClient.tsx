@@ -61,7 +61,9 @@ export function RiderPortalClient() {
   );
 
   const [stops, setStops] = useState<DeliveryStop[]>(configured ? [] : DEMO_DELIVERY_STOPS);
+  const [listenerError, setListenerError] = useState<string | null>(null);
   const [zone, setZone] = useState<DeliveryZoneId>("east");
+  const autoSelectedZoneRef = useRef(false);
   const [filter, setFilter] = useState<StopFilter>("pending");
   const [icePacksChecked, setIcePacksChecked] = useState<Record<DeliveryZoneId, boolean>>({
     east: false,
@@ -90,16 +92,22 @@ export function RiderPortalClient() {
     }
     const { db } = getFirebaseServices();
     const stopsCol = collection(db, COLLECTIONS.DELIVERY_STOPS);
+    setListenerError(null);
 
     if (role === "admin") {
-      const q = query(stopsCol, where("deliveryDate", "==", activeDeliveryDate));
+      // Read delivery_stops directly (no composite index needed; shows all active dates)
       const unsub = onSnapshot(
-        q,
+        stopsCol,
         (snap) => {
-          setStops(snap.docs.map((d) => d.data() as DeliveryStop));
+          setListenerError(null);
+          const list = snap.docs
+            .map((d) => d.data() as DeliveryStop)
+            .sort((a, b) => (b.deliveryDate || "").localeCompare(a.deliveryDate || ""));
+          setStops(list);
         },
         (err) => {
           console.error("[RiderPortal] admin stops listener error:", err.message);
+          setListenerError(`Could not load delivery stops: ${err.message}`);
           setStops([]);
         }
       );
@@ -112,20 +120,19 @@ export function RiderPortalClient() {
       const byId = new Map<string, DeliveryStop>();
       for (const s of unclaimedPacked) byId.set(s.orderId, s);
       for (const s of assignedStops) byId.set(s.orderId, s);
-      setStops([...byId.values()]);
+      setStops(
+        [...byId.values()].sort((a, b) =>
+          (b.deliveryDate || "").localeCompare(a.deliveryDate || "")
+        )
+      );
     };
 
     const unclaimedQuery = query(
       stopsCol,
-      where("deliveryDate", "==", activeDeliveryDate),
       where("riderId", "==", ""),
       where("fulfillmentStatus", "==", "packed")
     );
-    const assignedQuery = query(
-      stopsCol,
-      where("deliveryDate", "==", activeDeliveryDate),
-      where("riderId", "==", user.uid)
-    );
+    const assignedQuery = query(stopsCol, where("riderId", "==", user.uid));
 
     const unsubUnclaimed = onSnapshot(
       unclaimedQuery,
@@ -135,6 +142,7 @@ export function RiderPortalClient() {
       },
       (err) => {
         console.error("[RiderPortal] unclaimed stops listener error:", err.message);
+        setListenerError(`Could not load packed stops: ${err.message}`);
         unclaimedPacked = [];
         mergeStops();
       }
@@ -157,7 +165,19 @@ export function RiderPortalClient() {
       unsubUnclaimed();
       unsubAssigned();
     };
-  }, [configured, authLoading, user, role, activeDeliveryDate]);
+  }, [configured, authLoading, user, role]);
+
+  const eastCount = useMemo(() => stops.filter((s) => s.zone === "east").length, [stops]);
+  const westCount = useMemo(() => stops.filter((s) => s.zone === "west").length, [stops]);
+
+  // Auto-select whichever wave has stops if East is empty on initial load
+  useEffect(() => {
+    if (autoSelectedZoneRef.current || stops.length === 0) return;
+    autoSelectedZoneRef.current = true;
+    if (eastCount === 0 && westCount > 0) {
+      setZone("west");
+    }
+  }, [stops.length, eastCount, westCount]);
 
   const waveStops = useMemo(
     () => stops.filter((s) => s.zone === zone),
@@ -178,6 +198,14 @@ export function RiderPortalClient() {
   );
   const totalRte = useMemo(
     () => waveStops.reduce((sum, s) => sum + s.totalRtePouches, 0),
+    [waveStops]
+  );
+  const totalCodToCollect = useMemo(
+    () =>
+      waveStops.reduce(
+        (sum, s) => sum + (s.paymentMethod === "cod" ? Number(s.codAmountDue ?? 0) : 0),
+        0
+      ),
     [waveStops]
   );
 
@@ -393,7 +421,16 @@ export function RiderPortalClient() {
                 : "border-[#E7E2D9] bg-[#FAF8F5] text-[#0D110F]"
             }`}
           >
-            <span className="block text-xs font-extrabold uppercase">Wave 1: East</span>
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-xs font-extrabold uppercase">Wave 1: East</span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold tabular-nums ${
+                  zone === "east" ? "bg-white/20 text-white" : "bg-[#E8F6F0] text-[#0F8A5F]"
+                }`}
+              >
+                {eastCount}
+              </span>
+            </div>
             <span className="block text-xs font-bold opacity-90 tabular-nums">
               {settings.deliveryZones.east.window}
             </span>
@@ -407,7 +444,16 @@ export function RiderPortalClient() {
                 : "border-[#E7E2D9] bg-[#FAF8F5] text-[#0D110F]"
             }`}
           >
-            <span className="block text-xs font-extrabold uppercase">Wave 2: West</span>
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-xs font-extrabold uppercase">Wave 2: West</span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold tabular-nums ${
+                  zone === "west" ? "bg-white/20 text-white" : "bg-[#FCEEE8] text-[#C24914]"
+                }`}
+              >
+                {westCount}
+              </span>
+            </div>
             <span className="block text-xs font-bold opacity-90 tabular-nums">
               {settings.deliveryZones.west.window}
             </span>
@@ -432,6 +478,15 @@ export function RiderPortalClient() {
           </div>
         </div>
       </header>
+
+      {listenerError && (
+        <div
+          role="alert"
+          className="rounded-xl border-2 border-[#991B1B] bg-[#FEF2F2] px-4 py-3 text-xs font-bold text-[#991B1B]"
+        >
+          {listenerError}
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -476,19 +531,26 @@ export function RiderPortalClient() {
           </div>
 
           <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
-            <div className="rounded-xl bg-white p-2.5 border border-[#E7E2D9]">
+            <div className="rounded-xl border border-[#E7E2D9] bg-white p-2.5">
               <p className="text-xl font-extrabold">{waveStops.length}</p>
               <p className="text-[11px] font-bold text-[#525B56]">Orders</p>
             </div>
-            <div className="rounded-xl bg-[#E8F6F0] p-2.5 border border-[#0F8A5F]/20">
+            <div className="rounded-xl border border-[#0F8A5F]/20 bg-[#E8F6F0] p-2.5">
               <p className="text-xl font-extrabold text-[#0F8A5F]">{totalRtc}</p>
               <p className="text-[11px] font-bold text-[#0F8A5F]">RTC Pouches</p>
             </div>
-            <div className="rounded-xl bg-[#FCEEE8] p-2.5 border border-[#C24914]/20">
+            <div className="rounded-xl border border-[#C24914]/20 bg-[#FCEEE8] p-2.5">
               <p className="text-xl font-extrabold text-[#C24914]">{totalRte}</p>
               <p className="text-[11px] font-bold text-[#C24914]">RTE Pouches</p>
             </div>
           </div>
+
+          {totalCodToCollect > 0 && (
+            <div className="flex items-center justify-between rounded-xl border border-[#C24914]/30 bg-[#FCEEE8] px-3.5 py-2 text-xs font-extrabold text-[#C24914] tabular-nums">
+              <span>Total COD Cash to Collect (This Wave)</span>
+              <span>₱{totalCodToCollect.toFixed(0)}</span>
+            </div>
+          )}
 
           <label className="flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border-2 border-[#E7E2D9] bg-white px-3.5 py-2.5 text-sm font-bold">
             <input
@@ -544,8 +606,23 @@ export function RiderPortalClient() {
 
       {/* Subdivision-Grouped Stop Cards */}
       {groupedBySubdivision.length === 0 ? (
-        <div className="rounded-2xl border-2 border-dashed border-[#E7E2D9] p-8 text-center text-sm font-bold text-[#525B56]">
-          No {filter} stops in {zone === "east" ? "Wave 1 (East)" : "Wave 2 (West)"}.
+        <div className="space-y-3 rounded-2xl border-2 border-dashed border-[#E7E2D9] p-8 text-center">
+          <p className="text-sm font-bold text-[#525B56]">
+            No {filter} stops in {zone === "east" ? "Wave 1 (East)" : "Wave 2 (West)"}.
+          </p>
+          <p className="text-xs font-medium text-[#525B56]">
+            Orders appear here once confirmed and tapped{" "}
+            <strong className="text-[#0D110F]">Mark Packed (Send to Rider Portal)</strong> in the
+            Owner Merchant Hub.
+          </p>
+          {role === "admin" && (
+            <Link
+              href="/admin"
+              className="inline-flex min-h-11 items-center justify-center rounded-xl bg-[#0F8A5F] px-4 text-xs font-extrabold text-white"
+            >
+              Open Merchant Hub (/admin)
+            </Link>
+          )}
         </div>
       ) : (
         <div className="space-y-5">

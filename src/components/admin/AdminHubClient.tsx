@@ -791,6 +791,19 @@ export function AdminHubClient() {
                       </button>
                     </div>
                   )}
+
+                  {order.fulfillmentStatus === "paid_verified" && (
+                    <div className="flex pt-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleMarkPacked(order)}
+                        className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#C24914] px-4 text-xs font-bold text-white"
+                      >
+                        <PackageCheck className="h-4 w-4" />
+                        Mark Packed (Send to Rider Portal)
+                      </button>
+                    </div>
+                  )}
                 </div>
               </article>
             );
