@@ -29,7 +29,7 @@ export function StorefrontClient({
     initialSettings,
     initialMenuItems,
   });
-  const { user, profile } = useAuth();
+  const { user, profile, role } = useAuth();
   const { totalItemsCount, totalRtcPouches, totalRtePouches, subtotal } = useCart();
   const [filter, setFilter] = useState<CatalogFilter>("all");
   const [trackedCount, setTrackedCount] = useState(0);
@@ -209,24 +209,30 @@ export function StorefrontClient({
           </section>
         )}
 
-        {/* Staff Portal Footer */}
-        <footer className="mt-4 flex flex-wrap items-center justify-center gap-4 border-t border-[#E7E2D9] pt-5 text-xs font-semibold text-[#525B56]">
-          <Link
-            href="/delivery"
-            className="inline-flex items-center gap-1.5 hover:text-[#0F8A5F]"
-          >
-            <Bike className="h-4 w-4 text-[#0F8A5F]" />
-            Rider Portal
-          </Link>
-          <span aria-hidden="true">•</span>
-          <Link
-            href="/admin"
-            className="inline-flex items-center gap-1.5 hover:text-[#C24914]"
-          >
-            <Store className="h-4 w-4 text-[#C24914]" />
-            Owner Merchant Hub
-          </Link>
-        </footer>
+        {/* Staff Portal Footer (hidden from guests & regular customers) */}
+        {user && (role === "admin" || role === "rider") && (
+          <footer className="mt-4 flex flex-wrap items-center justify-center gap-4 border-t border-[#E7E2D9] pt-5 text-xs font-semibold text-[#525B56]">
+            <Link
+              href="/delivery"
+              className="inline-flex items-center gap-1.5 hover:text-[#0F8A5F]"
+            >
+              <Bike className="h-4 w-4 text-[#0F8A5F]" />
+              Rider Portal
+            </Link>
+            {role === "admin" && (
+              <>
+                <span aria-hidden="true">•</span>
+                <Link
+                  href="/admin"
+                  className="inline-flex items-center gap-1.5 hover:text-[#C24914]"
+                >
+                  <Store className="h-4 w-4 text-[#C24914]" />
+                  Owner Merchant Hub
+                </Link>
+              </>
+            )}
+          </footer>
+        )}
       </main>
 
       {/* Sticky Bottom Basket Summary Bar */}
