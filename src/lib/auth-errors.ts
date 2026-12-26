@@ -12,11 +12,19 @@ export function formatAuthError(err: unknown): string {
     case "auth/invalid-credential":
     case "auth/wrong-password":
     case "auth/user-not-found":
-      return "Incorrect username (email) or password. Try again, sign in with Google, or tap Forgot / Set Up Password.";
+      return "Incorrect username (email) or password. Try again, sign in with Google, or tap Forgot Password.";
     case "auth/invalid-email":
       return "Please enter a valid email address.";
+    case "auth/weak-password":
+      return "Please choose a stronger password (at least 8 characters with letters and numbers).";
+    case "auth/provider-already-linked":
+    case "auth/email-already-in-use":
+    case "auth/credential-already-in-use":
+      return "A password is already linked to this account. Use Reset Password via Email if you need to change it.";
+    case "auth/requires-recent-login":
+      return "For security, please confirm your Google sign-in once more to finish setting your password.";
     case "auth/operation-not-allowed":
-      return "Email/Password sign-in is not yet enabled in Firebase Console. Please continue with Google for now.";
+      return "Email/Password sign-in is not yet enabled in Firebase Console (Authentication → Sign-in method). Please continue with Google for now.";
     case "auth/popup-closed-by-user":
       return "Google sign-in was closed before finishing. Tap Continue with Google to try again.";
     case "auth/cancelled-popup-request":

@@ -43,6 +43,7 @@ export function CustomerAccountClient() {
     signInWithGoogle,
     signInWithEmail,
     sendPasswordReset,
+    linkPasswordToAccount,
     saveCustomerProfile,
     signOut,
   } = useAuth();
@@ -54,7 +55,10 @@ export function CustomerAccountClient() {
   const [forgotPasswordMode, setForgotPasswordMode] = useState(false);
   const [resetEmailSentMsg, setResetEmailSentMsg] = useState<string | null>(null);
 
-  // Signed-in Password setup/reset email state
+  // Signed-in Password setup (in-app) & reset email state
+  const [setupPassword, setSetupPassword] = useState("");
+  const [setupPasswordConfirm, setSetupPasswordConfirm] = useState("");
+  const [showSetupPassword, setShowSetupPassword] = useState(false);
   const [pwEmailBusy, setPwEmailBusy] = useState(false);
   const [pwEmailSent, setPwEmailSent] = useState<string | null>(null);
   const [pwEmailError, setPwEmailError] = useState<string | null>(null);
@@ -84,6 +88,8 @@ export function CustomerAccountClient() {
       setSubdivision("");
       setLandmarkNotes("");
       setLocation(null);
+      setSetupPassword("");
+      setSetupPasswordConfirm("");
       setPwEmailSent(null);
       setPwEmailError(null);
       return;
@@ -144,7 +150,7 @@ export function CustomerAccountClient() {
       if (forgotPasswordMode) {
         await sendPasswordReset(trimmedEmail, "/account");
         setResetEmailSentMsg(
-          `Password setup/reset email sent to ${trimmedEmail}. Open the link in your inbox (or Spam folder) to set your password.`
+          `Password reset email sent to ${trimmedEmail}. Open the link in your inbox (or Spam folder) to reset your password.`
         );
       } else {
         if (!loginPassword) {
@@ -161,7 +167,37 @@ export function CustomerAccountClient() {
     }
   }
 
-  async function handleSendPasswordSetupEmail() {
+  async function handleCreatePasswordInApp(e: FormEvent) {
+    e.preventDefault();
+    if (!user?.email) return;
+    setPwEmailError(null);
+    setPwEmailSent(null);
+
+    if (setupPassword.length < 8) {
+      setPwEmailError("Password must be at least 8 characters long.");
+      return;
+    }
+    if (setupPassword !== setupPasswordConfirm) {
+      setPwEmailError("Passwords do not match. Please re-enter both fields.");
+      return;
+    }
+
+    setPwEmailBusy(true);
+    try {
+      await linkPasswordToAccount(setupPassword);
+      setSetupPassword("");
+      setSetupPasswordConfirm("");
+      setPwEmailSent(
+        `Password saved! You can now sign in anytime with username ${user.email} and your new password, or with Google.`
+      );
+    } catch (err) {
+      setPwEmailError(formatAuthError(err));
+    } finally {
+      setPwEmailBusy(false);
+    }
+  }
+
+  async function handleSendPasswordResetEmail() {
     if (!user?.email) return;
     setPwEmailError(null);
     setPwEmailSent(null);
@@ -169,9 +205,7 @@ export function CustomerAccountClient() {
     try {
       await sendPasswordReset(user.email, "/account");
       setPwEmailSent(
-        `Email sent to ${user.email}! Open the link in your inbox (or Spam folder) to ${
-          hasPasswordProvider ? "update" : "set up"
-        } your password.`
+        `Reset email sent to ${user.email}! Open the link in your inbox (or Spam folder) to update your password.`
       );
     } catch (err) {
       setPwEmailError(formatAuthError(err));
@@ -555,31 +589,77 @@ export function CustomerAccountClient() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={pwEmailBusy}
-                  onClick={() => void handleSendPasswordSetupEmail()}
-                  className={`inline-flex min-h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-extrabold transition disabled:opacity-55 ${
-                    hasPasswordProvider
-                      ? "border border-[#E7E2D9] bg-[#FAF8F5] text-[#1F2421] hover:border-[#0F8A5F]"
-                      : "bg-[#0F8A5F] text-white hover:bg-[#0B6F4C]"
-                  }`}
-                >
-                  <Mail className="h-3.5 w-3.5" />
-                  {pwEmailBusy
-                    ? "Sending Email…"
-                    : hasPasswordProvider
-                      ? "Reset Password via Email"
-                      : "Send Password Setup Email"}
-                </button>
+                {hasPasswordProvider && (
+                  <button
+                    type="button"
+                    disabled={pwEmailBusy}
+                    onClick={() => void handleSendPasswordResetEmail()}
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3.5 text-xs font-extrabold text-[#1F2421] transition hover:border-[#0F8A5F] disabled:opacity-55"
+                  >
+                    <Mail className="h-3.5 w-3.5" />
+                    {pwEmailBusy ? "Sending Email…" : "Reset Password via Email"}
+                  </button>
+                )}
               </div>
 
-              {!hasPasswordProvider && !pwEmailSent && (
-                <p className="text-xs leading-relaxed text-[#525B56]">
-                  Your Google email is set as your username. Tap{" "}
-                  <strong>Send Password Setup Email</strong> to receive a secure link and create a
-                  password so you can also log in with username &amp; password anytime.
-                </p>
+              {!hasPasswordProvider && (
+                <form
+                  onSubmit={(e) => void handleCreatePasswordInApp(e)}
+                  className="space-y-2.5 rounded-xl bg-white p-3.5 shadow-xs"
+                >
+                  <p className="text-xs leading-relaxed text-[#525B56]">
+                    Your Google email is set as your username. Create a password right here (no
+                    email needed) so you can log in with username &amp; password anytime.
+                  </p>
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    <div className="relative">
+                      <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#525B56]" />
+                      <input
+                        type={showSetupPassword ? "text" : "password"}
+                        autoComplete="new-password"
+                        required
+                        minLength={8}
+                        value={setupPassword}
+                        onChange={(e) => setSetupPassword(e.target.value)}
+                        placeholder="New password (8+ chars)"
+                        className="w-full rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] py-2.5 pl-9 pr-10 text-xs font-medium outline-none focus:border-[#0F8A5F]"
+                      />
+                      <button
+                        type="button"
+                        aria-label={showSetupPassword ? "Hide password" : "Show password"}
+                        onClick={() => setShowSetupPassword((prev) => !prev)}
+                        className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-[#525B56]"
+                      >
+                        {showSetupPassword ? (
+                          <EyeOff className="h-3.5 w-3.5" />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#525B56]" />
+                      <input
+                        type={showSetupPassword ? "text" : "password"}
+                        autoComplete="new-password"
+                        required
+                        minLength={8}
+                        value={setupPasswordConfirm}
+                        onChange={(e) => setSetupPasswordConfirm(e.target.value)}
+                        placeholder="Confirm password"
+                        className="w-full rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] py-2.5 pl-9 pr-3 text-xs font-medium outline-none focus:border-[#0F8A5F]"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={pwEmailBusy}
+                    className="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-[#0F8A5F] px-4 text-xs font-extrabold text-white transition hover:bg-[#0B6F4C] disabled:opacity-55"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    {pwEmailBusy ? "Saving Password…" : "Save Password"}
+                  </button>
+                </form>
               )}
 
               {pwEmailError && (

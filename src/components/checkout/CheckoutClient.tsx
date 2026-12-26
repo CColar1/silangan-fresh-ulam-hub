@@ -82,7 +82,7 @@ export function CheckoutClient({
     hasPasswordProvider,
     configured,
     signInWithGoogle,
-    sendPasswordReset,
+    linkPasswordToAccount,
     saveCustomerProfile,
   } = useAuth();
   const {
@@ -120,6 +120,8 @@ export function CheckoutClient({
   const [error, setError] = useState<string | null>(null);
   const [deepLinkNotice, setDeepLinkNotice] = useState<string | null>(null);
   const [createdOrder, setCreatedOrder] = useState<CreatedOrderReceipt | null>(null);
+  const [pwSetupPassword, setPwSetupPassword] = useState("");
+  const [pwSetupConfirm, setPwSetupConfirm] = useState("");
   const [pwSetupBusy, setPwSetupBusy] = useState(false);
   const [pwSetupSent, setPwSetupSent] = useState(false);
   const [pwSetupError, setPwSetupError] = useState<string | null>(null);
@@ -699,43 +701,80 @@ export function CheckoutClient({
             )}
           </p>
 
-          {!createdOrder.isGuest && user?.email && !hasPasswordProvider && (
-            <div className="space-y-2 rounded-2xl border border-[#0F8A5F]/25 bg-[#E8F6F0]/60 p-4 text-left">
+          {!createdOrder.isGuest && user?.email && (!hasPasswordProvider || pwSetupSent) && (
+            <div className="space-y-2.5 rounded-2xl border border-[#0F8A5F]/25 bg-[#E8F6F0]/60 p-4 text-left">
               <p className="text-xs font-extrabold text-[#1F2421]">
-                Set up a password for <span className="text-[#0F8A5F]">{user.email}</span>
+                Create a password for <span className="text-[#0F8A5F]">{user.email}</span>
               </p>
               <p className="text-[11px] leading-relaxed text-[#525B56]">
-                Your Google email is now your username. Tap below to email yourself a secure link to
-                set up a password for username &amp; password sign-in.
+                Your Google email is your username. Save a password right here (no email needed) so
+                you can sign in anytime with username &amp; password or Google.
               </p>
               {pwSetupSent ? (
                 <p
                   role="status"
                   className="rounded-xl bg-white px-3 py-2 text-xs font-bold text-[#0F8A5F]"
                 >
-                  Password setup email sent to {user.email}! Check your inbox (or Spam folder).
+                  Password saved for {user.email}! You can now sign in with username &amp; password
+                  anytime.
                 </p>
               ) : (
-                <button
-                  type="button"
-                  disabled={pwSetupBusy}
-                  onClick={async () => {
-                    if (!user.email) return;
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
                     setPwSetupError(null);
+                    if (pwSetupPassword.length < 8) {
+                      setPwSetupError("Password must be at least 8 characters long.");
+                      return;
+                    }
+                    if (pwSetupPassword !== pwSetupConfirm) {
+                      setPwSetupError("Passwords do not match.");
+                      return;
+                    }
                     setPwSetupBusy(true);
                     try {
-                      await sendPasswordReset(user.email, "/account");
+                      await linkPasswordToAccount(pwSetupPassword);
                       setPwSetupSent(true);
+                      setPwSetupPassword("");
+                      setPwSetupConfirm("");
                     } catch (err) {
                       setPwSetupError(formatAuthError(err));
                     } finally {
                       setPwSetupBusy(false);
                     }
                   }}
-                  className="inline-flex min-h-10 w-full items-center justify-center rounded-xl bg-white px-3 text-xs font-extrabold text-[#0F8A5F] ring-1 ring-[#0F8A5F]/30 transition hover:bg-[#0F8A5F] hover:text-white disabled:opacity-55"
+                  className="space-y-2"
                 >
-                  {pwSetupBusy ? "Sending Setup Email…" : "Send Password Setup Email"}
-                </button>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      required
+                      minLength={8}
+                      value={pwSetupPassword}
+                      onChange={(e) => setPwSetupPassword(e.target.value)}
+                      placeholder="New password (8+ chars)"
+                      className="w-full rounded-xl border border-[#E7E2D9] bg-white px-3 py-2 text-xs font-medium outline-none focus:border-[#0F8A5F]"
+                    />
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      required
+                      minLength={8}
+                      value={pwSetupConfirm}
+                      onChange={(e) => setPwSetupConfirm(e.target.value)}
+                      placeholder="Confirm password"
+                      className="w-full rounded-xl border border-[#E7E2D9] bg-white px-3 py-2 text-xs font-medium outline-none focus:border-[#0F8A5F]"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={pwSetupBusy}
+                    className="inline-flex min-h-10 w-full items-center justify-center rounded-xl bg-[#0F8A5F] px-3 text-xs font-extrabold text-white transition hover:bg-[#0B6F4C] disabled:opacity-55"
+                  >
+                    {pwSetupBusy ? "Saving Password…" : "Save Password"}
+                  </button>
+                </form>
               )}
               {pwSetupError && (
                 <p role="alert" className="text-[11px] font-bold text-[#C24914]">

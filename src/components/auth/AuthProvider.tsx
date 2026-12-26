@@ -10,8 +10,11 @@ import {
   type ReactNode,
 } from "react";
 import {
+  EmailAuthProvider,
   GoogleAuthProvider,
+  linkWithCredential,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -46,6 +49,7 @@ interface AuthContextValue {
   signInWithGoogle: () => Promise<User | null>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   sendPasswordReset: (email: string, continuePath?: string) => Promise<void>;
+  linkPasswordToAccount: (newPassword: string) => Promise<void>;
   saveCustomerProfile: (
     input: SaveCustomerProfileInput,
     overrideUser?: User | null
@@ -64,6 +68,7 @@ const AuthContext = createContext<AuthContextValue>({
   signInWithGoogle: async () => null,
   signInWithEmail: async () => {},
   sendPasswordReset: async () => {},
+  linkPasswordToAccount: async () => {},
   saveCustomerProfile: async () => {},
   signOut: async () => {},
 });
@@ -120,6 +125,7 @@ export function AuthProvider({
   const [profileResolved, setProfileResolved] = useState<boolean>(!configured);
   const [claimRole, setClaimRole] = useState<UserRole | null>(null);
   const [loading, setLoading] = useState<boolean>(configured);
+  const [, setAuthVersion] = useState<number>(0);
   const bootstrappedUidRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -364,6 +370,37 @@ export function AuthProvider({
     });
   }
 
+  async function linkPasswordToAccount(newPassword: string) {
+    if (!configured) return;
+    const { auth } = getFirebaseServices();
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.email) {
+      throw new Error("Please sign in with Google first to set up a password.");
+    }
+
+    const credential = EmailAuthProvider.credential(currentUser.email, newPassword);
+    try {
+      await linkWithCredential(currentUser, credential);
+    } catch (err) {
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? String((err as { code?: unknown }).code ?? "")
+          : "";
+      if (code === "auth/requires-recent-login") {
+        const googleProvider = new GoogleAuthProvider();
+        googleProvider.setCustomParameters({ login_hint: currentUser.email });
+        await reauthenticateWithPopup(currentUser, googleProvider);
+        await linkWithCredential(currentUser, credential);
+      } else {
+        throw err;
+      }
+    }
+
+    await currentUser.reload();
+    setUser(auth.currentUser);
+    setAuthVersion((v) => v + 1);
+  }
+
   async function signOut() {
     if (!configured) return;
     const { auth } = getFirebaseServices();
@@ -383,6 +420,7 @@ export function AuthProvider({
         signInWithGoogle,
         signInWithEmail,
         sendPasswordReset,
+        linkPasswordToAccount,
         saveCustomerProfile,
         signOut,
       }}

@@ -1,27 +1,40 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { usePathname } from "next/navigation";
-import { AlertTriangle, CheckCircle2, KeyRound, Mail, ShieldCheck, X } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Mail,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import { formatAuthError } from "@/lib/auth-errors";
 import { useAuth } from "./AuthProvider";
 
 function getDismissStorageKey(uid: string): string {
-  return `silangan_pw_setup_prompted_v1_${uid}`;
+  return `silangan_pw_setup_prompted_v2_${uid}`;
 }
 
 /**
  * Prompts users who signed in with Google (and haven't linked a password yet)
- * to confirm their Google email as their username and receive a password setup email.
+ * to confirm their Google email as their username and set their password right
+ * inside Silangan Fresh (no email or Spam folder needed).
  * Never interrupts in-progress checkouts, auth action links, or staff portals.
  */
 export function PasswordSetupModal() {
   const pathname = usePathname() || "/";
-  const { user, hasPasswordProvider, loading, configured, sendPasswordReset } = useAuth();
+  const { user, hasPasswordProvider, loading, configured, linkPasswordToAccount } = useAuth();
 
   const [open, setOpen] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [sent, setSent] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const isExcludedRoute =
@@ -35,7 +48,12 @@ export function PasswordSetupModal() {
       setOpen(false);
       return;
     }
-    if (hasPasswordProvider || isExcludedRoute) {
+    if (isExcludedRoute) {
+      setOpen(false);
+      return;
+    }
+    // Keep the confirmation state visible until the user taps Done
+    if (hasPasswordProvider && !saved) {
       setOpen(false);
       return;
     }
@@ -53,10 +71,12 @@ export function PasswordSetupModal() {
       }
     }
 
-    setSent(false);
+    setSaved(false);
     setError(null);
+    setNewPassword("");
+    setConfirmPassword("");
     setOpen(true);
-  }, [configured, loading, user, hasPasswordProvider, isExcludedRoute]);
+  }, [configured, loading, user, hasPasswordProvider, isExcludedRoute, saved]);
 
   function dismissModal() {
     if (user && typeof window !== "undefined") {
@@ -65,20 +85,33 @@ export function PasswordSetupModal() {
     setOpen(false);
   }
 
-  async function handleSendSetupEmail() {
+  async function handleSavePassword(e: FormEvent) {
+    e.preventDefault();
     if (!user?.email) return;
     setError(null);
-    setSending(true);
+
+    if (newPassword.length < 8) {
+      setError("Password must be at least 8 characters long.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError("Passwords do not match. Please re-enter both fields.");
+      return;
+    }
+
+    setSaving(true);
     try {
-      await sendPasswordReset(user.email, "/account");
-      setSent(true);
+      await linkPasswordToAccount(newPassword);
+      setSaved(true);
+      setNewPassword("");
+      setConfirmPassword("");
       if (typeof window !== "undefined") {
-        window.sessionStorage.setItem(getDismissStorageKey(user.uid), "sent");
+        window.sessionStorage.setItem(getDismissStorageKey(user.uid), "saved");
       }
     } catch (err) {
       setError(formatAuthError(err));
     } finally {
-      setSending(false);
+      setSaving(false);
     }
   }
 
@@ -91,7 +124,7 @@ export function PasswordSetupModal() {
       aria-labelledby="password-setup-modal-title"
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-3 backdrop-blur-[2px] sm:items-center"
       onClick={() => {
-        if (!sending) dismissModal();
+        if (!saving) dismissModal();
       }}
     >
       <div
@@ -111,13 +144,13 @@ export function PasswordSetupModal() {
                 id="password-setup-modal-title"
                 className="mt-0.5 text-lg font-extrabold leading-tight text-[#1F2421]"
               >
-                Set Up Your Password
+                Create Your Password
               </h2>
             </div>
           </div>
           <button
             type="button"
-            disabled={sending}
+            disabled={saving}
             onClick={dismissModal}
             aria-label="Close"
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#E7E2D9] text-[#525B56]"
@@ -137,7 +170,7 @@ export function PasswordSetupModal() {
           </p>
         </div>
 
-        {sent ? (
+        {saved ? (
           <div className="space-y-4">
             <div
               role="status"
@@ -145,11 +178,10 @@ export function PasswordSetupModal() {
             >
               <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-[#0F8A5F]" />
               <div>
-                <p className="font-extrabold text-[#0F8A5F]">Password setup email sent!</p>
+                <p className="font-extrabold text-[#0F8A5F]">Password saved!</p>
                 <p className="mt-1 leading-relaxed text-[#525B56]">
-                  Check your inbox (and Spam/Promotions folder) for <strong>{user.email}</strong>,
-                  tap the link to choose your password, and you can sign in anytime with your
-                  username &amp; password or Google.
+                  You can now sign in anytime using <strong>{user.email}</strong> + your new
+                  password, or with 1-tap Google Sign-In.
                 </p>
               </div>
             </div>
@@ -158,23 +190,73 @@ export function PasswordSetupModal() {
               onClick={dismissModal}
               className="inline-flex min-h-12 w-full items-center justify-center rounded-xl bg-[#0F8A5F] px-4 text-sm font-extrabold text-white"
             >
-              Done
+              Continue to Silangan Fresh
             </button>
           </div>
         ) : (
-          <div className="space-y-3">
+          <form onSubmit={(e) => void handleSavePassword(e)} className="space-y-3">
             <p className="text-xs leading-relaxed text-[#525B56]">
-              We&apos;ve set your Google email as your Silangan Fresh username. Would you like us to
-              send a secure email link to <strong>{user.email}</strong> so you can set up a password
-              for username &amp; password sign-in?
+              Your Google email is set as your username. Create a password right here so you can
+              also sign in with username &amp; password — no email needed.
             </p>
+
+            <div>
+              <label
+                htmlFor="modal-new-password"
+                className="mb-1 block text-xs font-bold text-[#1F2421]"
+              >
+                New Password
+              </label>
+              <div className="relative">
+                <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#525B56]" />
+                <input
+                  id="modal-new-password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="new-password"
+                  required
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="At least 8 characters"
+                  className="w-full rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] py-2.5 pl-9 pr-10 text-sm outline-none focus:border-[#0F8A5F]"
+                />
+                <button
+                  type="button"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute right-2.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-[#525B56]"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="modal-confirm-password"
+                className="mb-1 block text-xs font-bold text-[#1F2421]"
+              >
+                Confirm Password
+              </label>
+              <div className="relative">
+                <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#525B56]" />
+                <input
+                  id="modal-confirm-password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="new-password"
+                  required
+                  minLength={8}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter your password"
+                  className="w-full rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] py-2.5 pl-9 pr-3.5 text-sm outline-none focus:border-[#0F8A5F]"
+                />
+              </div>
+            </div>
 
             <div className="flex items-start gap-2 rounded-xl bg-[#E8F6F0]/60 px-3 py-2 text-[11px] font-medium text-[#1F2421]">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0F8A5F]" />
-              <span>
-                You can keep using 1-tap Google Sign-In too — setting a password simply gives you a
-                second way to log in anytime.
-              </span>
+              <span>Secured by Firebase Authentication. Google Sign-In continues working too.</span>
             </div>
 
             {error && (
@@ -188,24 +270,23 @@ export function PasswordSetupModal() {
             )}
 
             <button
-              type="button"
-              disabled={sending}
-              onClick={() => void handleSendSetupEmail()}
+              type="submit"
+              disabled={saving}
               className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#0F8A5F] px-4 text-sm font-extrabold text-white shadow-xs transition hover:bg-[#0B6F4C] disabled:opacity-55"
             >
-              <Mail className="h-4 w-4" />
-              {sending ? "Sending Setup Email…" : "Send Password Setup Email"}
+              <CheckCircle2 className="h-4 w-4" />
+              {saving ? "Saving Password…" : "Save Password"}
             </button>
 
             <button
               type="button"
-              disabled={sending}
+              disabled={saving}
               onClick={dismissModal}
               className="inline-flex min-h-10 w-full items-center justify-center rounded-xl border border-[#E7E2D9] bg-white px-4 text-xs font-bold text-[#525B56] hover:text-[#1F2421]"
             >
               Skip for Now (Set up later in Profile)
             </button>
-          </div>
+          </form>
         )}
       </div>
     </div>
