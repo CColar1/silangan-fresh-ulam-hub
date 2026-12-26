@@ -178,7 +178,21 @@ export function AuthProvider({
   async function sendPasswordReset(email: string) {
     if (!configured) return;
     const { auth } = getFirebaseServices();
-    await sendPasswordResetEmail(auth, email.trim());
+    const origin =
+      typeof window !== "undefined"
+        ? window.location.origin
+        : process.env.NEXT_PUBLIC_APP_URL || "https://silangan-fresh.cloud.run";
+    const currentPath =
+      typeof window !== "undefined" &&
+      (window.location.pathname.startsWith("/delivery") ||
+        window.location.pathname.startsWith("/admin"))
+        ? window.location.pathname
+        : "/admin";
+
+    await sendPasswordResetEmail(auth, email.trim(), {
+      url: `${origin}${currentPath}`,
+      handleCodeInApp: false,
+    });
   }
 
   async function signOut() {
