@@ -30,7 +30,8 @@ import {
 } from "@/lib/firebase/client";
 import { isBootstrappedOwnerEmail } from "@/lib/admin-emails";
 import { COLLECTIONS } from "@/lib/firebase/collections";
-import type { SavedCustomerAddress, UserProfile, UserRole } from "@/types";
+import { isStaffRole, isUserRole, resolveAllowedHubTabs } from "@/lib/rbac";
+import type { HubTab, SavedCustomerAddress, UserProfile, UserRole } from "@/types";
 
 export interface SaveCustomerProfileInput {
   name: string;
@@ -42,6 +43,7 @@ interface AuthContextValue {
   user: User | null;
   profile: UserProfile | null;
   role: UserRole;
+  allowedHubTabs: HubTab[];
   active: boolean;
   hasPasswordProvider: boolean;
   loading: boolean;
@@ -61,6 +63,7 @@ const AuthContext = createContext<AuthContextValue>({
   user: null,
   profile: null,
   role: "customer",
+  allowedHubTabs: [],
   active: true,
   hasPasswordProvider: false,
   loading: true,
@@ -160,7 +163,7 @@ export function AuthProvider({
       try {
         const tokenResult = await firebaseUser.getIdTokenResult();
         const roleFromClaim = tokenResult.claims.role;
-        if (roleFromClaim === "admin" || roleFromClaim === "rider" || roleFromClaim === "customer") {
+        if (isUserRole(roleFromClaim)) {
           setClaimRole(roleFromClaim);
         } else {
           setClaimRole(null);
@@ -202,9 +205,14 @@ export function AuthProvider({
     ? "admin"
     : profile?.active === false
       ? "customer"
-      : profile?.role ?? claimRole ?? "customer";
+      : profile?.role && isUserRole(profile.role)
+        ? profile.role
+        : claimRole ?? "customer";
 
   const active = isBootstrappedOwner ? true : profile ? profile.active : true;
+  const allowedHubTabs = active
+    ? resolveAllowedHubTabs(effectiveRole, profile?.allowedHubTabs)
+    : [];
 
   // Automatically claim any pending staff invite AND ensure every signed-in customer
   // has a persisted `/users/{uid}` profile document in Firestore.
@@ -222,7 +230,7 @@ export function AuthProvider({
         !isBootstrappedOwner &&
         user.emailVerified &&
         user.email &&
-        (!profile || (profile.role !== "admin" && profile.role !== "rider"))
+        (!profile || !isStaffRole(profile.role))
       ) {
         try {
           const idToken = await user.getIdToken();
@@ -413,6 +421,7 @@ export function AuthProvider({
         user,
         profile,
         role: effectiveRole,
+        allowedHubTabs,
         active,
         hasPasswordProvider,
         loading,

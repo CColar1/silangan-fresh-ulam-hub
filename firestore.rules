@@ -10,9 +10,16 @@ rules_version = '2';
 //   deliveryZones (map: east & west zone configs), updatedAt (timestamp)
 // - users/{uid}: uid (string == uid, immutable), name (string <= 100),
 //   phone (string <= 30), email (optional string <= 320),
-//   role ('admin'|'rider'|'customer', admin-only mutation),
-//   active (bool, admin-only mutation), assignedZones (optional list <= 2),
+//   role ('admin'|'manager'|'cashier'|'kitchen'|'rider'|'customer', admin-only mutation),
+//   active (bool, admin-only mutation),
+//   allowedHubTabs (optional list 1..5 of 'ocr'|'palengke'|'prep'|'costing'|'reports', admin-only mutation),
+//   assignedZones (optional list <= 2),
 //   createdAt (timestamp, immutable), updatedAt (timestamp)
+// - staff_invites/{email}: email (lowercased == docId),
+//   role ('admin'|'manager'|'cashier'|'kitchen'|'rider'),
+//   allowedHubTabs (optional list 1..5 of 'ocr'|'palengke'|'prep'|'costing'|'reports'),
+//   active (bool), claimed (bool), claimedUid (optional string <= 128),
+//   invitedBy (string <= 320), createdAt (timestamp), updatedAt (timestamp)
 // - da_benchmarks/{docId}: updatedAt (timestamp), sourcePdfUrl (https URL <= 2048),
 //   parserUsed ('deterministic'|'gemini_fallback'), commodities (map <= 300)
 // - system_meta/{docId}: lastProcessedUrl (string <= 2048), rowCount (int >= 0),
@@ -25,7 +32,7 @@ rules_version = '2';
 //   id, name, description, category, photoRtcUrl, photoRteUrl, baseUnit,
 //   servingNote, sortOrder, ingredients (list <= 25), modes (rtc & rte public),
 //   updatedAt (timestamp)
-// - menu_costing/{dishId}: admin-only dual-margin COGS & margin percentages;
+// - menu_costing/{dishId}: costing/reports-gated dual-margin COGS & margin percentages;
 //   dishId (string == dishId), rtc (map), rte (map), updatedAt (timestamp)
 // - orders/{orderId}: created authoritatively by Admin/Server API route using
 //   Firebase Admin SDK (computes subtotal from menu_items, editableUntil from
@@ -50,23 +57,33 @@ rules_version = '2';
 //
 // Access Matrix:
 // - settings/store      -> get: public (storefront); list/write: admin only; delete: denied
-// - users/{uid}         -> get: owner | admin; list: admin;
-//                          create: owner (role=='customer', server timestamps) | admin;
-//                          update: owner (non-role profile fields, server updatedAt) | admin;
-//                          delete: admin
-// - da_benchmarks/*     -> read/write: admin only (customers & riders denied)
+// - users/{uid}         -> get: owner | admin; list: admin only;
+//                          create: owner (role=='customer', no allowedHubTabs/assignedZones, server timestamps) | admin;
+//                          update: owner (non-role/non-tab profile fields, server updatedAt) | admin;
+//                          delete: admin (primary owner protected)
+// - staff_invites/*     -> read/create/update: admin only; delete: denied
+// - da_benchmarks/*     -> read: admin | hasHubTab('costing'); write/delete: admin only
 // - system_meta/*       -> read/write: admin only; delete: denied
-// - ingredients/*       -> read/write: admin only (protects palengke & packaging costs)
-// - menu_items/*        -> get/list: public (storefront); write/delete: admin only
-// - menu_costing/*      -> read/write: admin only (protects RTC/RTE COGS & margins)
-// - orders/*            -> get/list: owning customer | admin (RIDERS STRICTLY DENIED);
-//                          create: admin / server Admin SDK only (prevents forged subtotal/editableUntil);
-//                          update: admin | owning customer (receipt attach only while pending/rejected,
-//                                  or cancel before cutoff while ocrStatus not approved);
-//                          delete: admin
-// - delivery_stops/*    -> get/list: admin | active rider (only unclaimed packed stops or own assigned stops);
-//                          create/delete: admin only;
-//                          update: admin | active rider (strict per-transition fields & request.time)
+// - ingredients/*       -> read: admin | hasHubTab('costing'); create/delete: admin only;
+//                          update: admin (full) | hasHubTab('costing') (merchantCostPerUnit & updatedAt only)
+// - menu_items/*        -> get/list: public (storefront); create/delete: admin only;
+//                          update: admin (full) | hasHubTab('ocr') (slot release only)
+// - menu_costing/*      -> read: admin | hasHubTab('costing') | hasHubTab('reports');
+//                          create: admin (parent menu_items doc must exist); update/delete: admin only
+// - orders/*            -> get/list: owning customer | admin | hasHubTab('ocr'|'palengke'|'prep'|'reports')
+//                                    (RIDERS STRICTLY DENIED);
+//                          create/delete: admin / server Admin SDK only;
+//                          update: admin | hasHubTab('ocr') (approve/reject pending_payment)
+//                                  | hasHubTab('prep') (mark paid_verified -> packed)
+//                                  | active manager (sync delivered drop-off)
+//                                  | owning customer (receipt attach / pre-cutoff cancel)
+// - delivery_stops/*    -> get/list: admin | hasHubTab('prep') | hasHubTab('reports')
+//                                    | active manager | active rider (unclaimed packed or own assigned);
+//                          create: admin | hasHubTab('prep') (strict parent-order projection match, packed & unclaimed);
+//                          update: admin | hasHubTab('prep') (idempotent unclaimed packed re-sync only)
+//                                  | active manager (strict Rider Portal dispatch/deliver/issue transitions)
+//                                  | active rider (strict per-transition fields & request.time);
+//                          delete: admin only
 // - waitlist_rte/*      -> get: owning customer (incl. null probe) | admin;
 //                          list/delete: owning customer | admin;
 //                          create: owning customer (valid dishId exists & request.time); update: denied
@@ -105,6 +122,39 @@ service cloud.firestore {
 
     function isActiveRiderOnly() {
       return hasActiveUserRole('rider');
+    }
+
+    function hasActiveHubTabInProfile(profile, tab) {
+      return profile.get('active', false) == true
+        && profile.get('role', '') in ['manager', 'cashier', 'kitchen']
+        && (
+          (
+            'allowedHubTabs' in profile
+            && profile.allowedHubTabs is list
+            && profile.allowedHubTabs.size() > 0
+          )
+            ? (tab in profile.allowedHubTabs)
+            : (
+              (profile.get('role', '') == 'manager' && tab in ['ocr', 'palengke', 'prep', 'costing', 'reports'])
+              || (profile.get('role', '') == 'cashier' && tab in ['ocr', 'prep'])
+              || (profile.get('role', '') == 'kitchen' && tab in ['palengke', 'prep'])
+            )
+        );
+    }
+
+    function hasHubTab(tab) {
+      return tab in ['ocr', 'palengke', 'prep', 'costing', 'reports']
+        && (
+          isAdmin()
+          || (
+            isAuthenticated()
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && hasActiveHubTabInProfile(
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data,
+              tab
+            )
+          )
+        );
     }
 
     // ------------------------------------------------------------------------
@@ -232,18 +282,27 @@ service cloud.firestore {
         && (!('location' in a) || isValidLocationPin(a.location));
     }
 
+    function isValidAllowedHubTabs(tabs) {
+      return tabs is list
+        && tabs.size() >= 1
+        && tabs.size() <= 5
+        && tabs.toSet().size() == tabs.size()
+        && tabs.hasOnly(['ocr', 'palengke', 'prep', 'costing', 'reports']);
+    }
+
     function isValidUser(data) {
       return data.keys().hasAll(['uid', 'name', 'phone', 'role', 'active', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'uid', 'name', 'phone', 'email', 'role', 'active',
+          'uid', 'name', 'phone', 'email', 'role', 'active', 'allowedHubTabs',
           'savedAddress', 'assignedZones', 'createdAt', 'updatedAt'
         ])
         && isNonEmptyString(data.uid, 128)
         && isNonEmptyString(data.name, 100)
         && data.phone is string && data.phone.size() <= 30
         && (!('email' in data) || isValidEmail(data.email))
-        && data.role in ['admin', 'rider', 'customer']
+        && data.role in ['admin', 'manager', 'cashier', 'kitchen', 'rider', 'customer']
         && data.active is bool
+        && (!('allowedHubTabs' in data) || isValidAllowedHubTabs(data.allowedHubTabs))
         && (!('savedAddress' in data) || isValidSavedAddress(data.savedAddress))
         && (!('assignedZones' in data) || (
           data.assignedZones is list
@@ -625,17 +684,151 @@ service cloud.firestore {
 
     function isValidStaffInvite(data, emailKey) {
       return data.keys().hasAll(['email', 'role', 'active', 'claimed', 'invitedBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['email', 'role', 'active', 'claimed', 'claimedUid', 'invitedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'email', 'role', 'allowedHubTabs', 'active', 'claimed',
+          'claimedUid', 'invitedBy', 'createdAt', 'updatedAt'
+        ])
         && isValidEmail(data.email)
         && data.email == data.email.lower()
         && data.email == emailKey
-        && data.role in ['admin', 'rider']
+        && data.role in ['admin', 'manager', 'cashier', 'kitchen', 'rider']
+        && (!('allowedHubTabs' in data) || isValidAllowedHubTabs(data.allowedHubTabs))
         && data.active is bool
         && data.claimed is bool
         && isOptionalString(data, 'claimedUid', 128)
         && isNonEmptyString(data.invitedBy, 320)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidOcrMenuSlotRelease(oldData, newData) {
+      return newData.diff(oldData).affectedKeys().hasOnly(['modes', 'updatedAt'])
+        && newData.updatedAt == request.time
+        && newData.modes.diff(oldData.modes).affectedKeys().hasOnly(['rtc', 'rte'])
+        && newData.modes.rtc.diff(oldData.modes.rtc).affectedKeys().hasOnly(['remainingPieceSlots'])
+        && newData.modes.rtc.remainingPieceSlots >= oldData.modes.rtc.remainingPieceSlots
+        && newData.modes.rte.diff(oldData.modes.rte).affectedKeys().hasOnly(['remainingPackSlots'])
+        && newData.modes.rte.remainingPackSlots >= oldData.modes.rte.remainingPackSlots;
+    }
+
+    function isValidOcrOrderUpdate(oldData, newData) {
+      return oldData.fulfillmentStatus == 'pending_payment'
+        && newData.diff(oldData).affectedKeys().hasOnly(['fulfillmentStatus', 'payment', 'updatedAt'])
+        && newData.updatedAt == request.time
+        && (
+          (
+            newData.fulfillmentStatus == 'paid_verified'
+            && newData.payment.diff(oldData.payment).affectedKeys().hasOnly(['ocrStatus', 'verifiedBy', 'verifiedAt'])
+            && newData.payment.ocrStatus == 'approved'
+            && newData.payment.get('verifiedBy', '') == request.auth.uid
+            && 'verifiedAt' in newData.payment
+            && newData.payment.verifiedAt == request.time
+          )
+          || (
+            newData.fulfillmentStatus == 'cancelled'
+            && newData.payment.diff(oldData.payment).affectedKeys().hasOnly(['ocrStatus', 'rejectionReason'])
+            && newData.payment.ocrStatus == 'rejected'
+            && 'rejectionReason' in newData.payment
+            && isNonEmptyString(newData.payment.rejectionReason, 300)
+          )
+        );
+    }
+
+    function isValidPrepOrderPackUpdate(oldData, newData) {
+      return oldData.fulfillmentStatus == 'paid_verified'
+        && newData.fulfillmentStatus == 'packed'
+        && newData.diff(oldData).affectedKeys().hasOnly(['fulfillmentStatus', 'updatedAt'])
+        && newData.updatedAt == request.time;
+    }
+
+    function isValidManagerOrderDeliverySync(oldData, newData, orderId) {
+      return oldData.fulfillmentStatus in ['packed', 'out_for_delivery', 'issue']
+        && newData.fulfillmentStatus == 'delivered'
+        && newData.diff(oldData).affectedKeys().hasOnly(['fulfillmentStatus', 'delivery', 'updatedAt'])
+        && newData.updatedAt == request.time
+        && newData.delivery.diff(oldData.delivery).affectedKeys().hasOnly(['deliveredAt', 'podPhotoUrl'])
+        && 'deliveredAt' in newData.delivery
+        && newData.delivery.deliveredAt == request.time
+        && (
+          !('podPhotoUrl' in newData.delivery.diff(oldData.delivery).affectedKeys())
+          || (
+            'podPhotoUrl' in newData.delivery
+            && (
+              isValidPodStorageUrl(newData.delivery.podPhotoUrl, oldData.deliveryDate, orderId)
+              || isValidPodDataUrl(newData.delivery.podPhotoUrl)
+            )
+          )
+        );
+    }
+
+    function matchesParentOrderProjection(stopData, parentOrder) {
+      return parentOrder.fulfillmentStatus in ['paid_verified', 'packed']
+        && stopData.deliveryDate == parentOrder.deliveryDate
+        && stopData.zone == parentOrder.zone
+        && stopData.deliveryWindow == parentOrder.deliveryWindow
+        && stopData.customerName == parentOrder.customer.name
+        && stopData.customerPhone == parentOrder.customer.phone
+        && stopData.houseAddress == parentOrder.customer.houseAddress
+        && stopData.subdivision == parentOrder.customer.subdivision
+        && stopData.landmarkNotes == parentOrder.customer.landmarkNotes
+        && (
+          ('location' in parentOrder.customer)
+            ? ('location' in stopData && stopData.location == parentOrder.customer.location)
+            : !('location' in stopData)
+        )
+        && 'paymentMethod' in stopData
+        && stopData.paymentMethod == parentOrder.payment.method
+        && stopData.paymentVerified == (parentOrder.payment.method != 'cod')
+        && (
+          parentOrder.payment.method == 'cod'
+            ? ('codAmountDue' in stopData && stopData.codAmountDue == parentOrder.subtotal)
+            : !('codAmountDue' in stopData)
+        )
+        && stopData.itemsSummary.size() == parentOrder.items.size();
+    }
+
+    function isValidManagerStopTransition(oldData, newData, orderId) {
+      return (
+        oldData.fulfillmentStatus == 'packed'
+        && oldData.riderId == ''
+        && newData.fulfillmentStatus == 'out_for_delivery'
+        && newData.diff(oldData).affectedKeys().hasOnly([
+          'fulfillmentStatus', 'riderId', 'dispatchedAt', 'updatedAt'
+        ])
+        && isNonEmptyString(newData.riderId, 128)
+        && 'dispatchedAt' in newData
+        && newData.dispatchedAt == request.time
+        && newData.updatedAt == request.time
+      ) || (
+        oldData.fulfillmentStatus in ['out_for_delivery', 'issue']
+        && newData.fulfillmentStatus == 'delivered'
+        && newData.diff(oldData).affectedKeys().hasOnly([
+          'fulfillmentStatus', 'deliveredAt', 'podPhotoUrl', 'updatedAt'
+        ])
+        && 'deliveredAt' in newData
+        && newData.deliveredAt == request.time
+        && newData.updatedAt == request.time
+        && (
+          !('podPhotoUrl' in newData.diff(oldData).affectedKeys())
+          || (
+            'podPhotoUrl' in newData
+            && (
+              isValidPodStorageUrl(newData.podPhotoUrl, oldData.deliveryDate, orderId)
+              || isValidPodDataUrl(newData.podPhotoUrl)
+            )
+          )
+        )
+      ) || (
+        oldData.fulfillmentStatus == 'out_for_delivery'
+        && newData.fulfillmentStatus == 'issue'
+        && newData.diff(oldData).affectedKeys().hasOnly([
+          'fulfillmentStatus', 'issueReason', 'issueNote', 'updatedAt'
+        ])
+        && 'issueReason' in newData
+        && newData.issueReason in ['customer_unreachable', 'gate_locked_guard_hold', 'wrong_pin', 'other']
+        && isOptionalString(newData, 'issueNote', 300)
+        && newData.updatedAt == request.time
+      );
     }
 
     // ------------------------------------------------------------------------
@@ -663,6 +856,7 @@ service cloud.firestore {
             && request.resource.data.role == 'customer'
             && request.resource.data.active == true
             && !('assignedZones' in request.resource.data)
+            && !('allowedHubTabs' in request.resource.data)
             && (!('email' in request.resource.data) || (
               request.auth.token.get('email_verified', false) == true
               && request.resource.data.email == request.auth.token.get('email', '')
@@ -681,7 +875,7 @@ service cloud.firestore {
           isAdmin()
           || (
             isOwner(userId)
-            && areImmutableFieldsUnchanged(['role', 'active', 'assignedZones', 'email'])
+            && areImmutableFieldsUnchanged(['role', 'active', 'assignedZones', 'allowedHubTabs', 'email'])
             && request.resource.data.updatedAt == request.time
           )
         );
@@ -693,7 +887,7 @@ service cloud.firestore {
     }
 
     match /da_benchmarks/{docId} {
-      allow get, list: if isAdmin();
+      allow get, list: if isAdmin() || hasHubTab('costing');
       allow create, update: if isAdmin() && isValidDaBenchmarks(request.resource.data);
       allow delete: if isAdmin();
     }
@@ -709,24 +903,47 @@ service cloud.firestore {
     }
 
     match /ingredients/{ingredientId} {
-      allow get, list: if isAdmin();
-      allow create, update: if isAdmin()
+      allow get, list: if isAdmin() || hasHubTab('costing');
+      allow create: if isAdmin()
         && request.resource.data.id == ingredientId
         && isValidIngredient(request.resource.data);
+      allow update: if request.resource.data.id == ingredientId
+        && isValidIngredient(request.resource.data)
+        && (
+          isAdmin()
+          || (
+            hasHubTab('costing')
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['merchantCostPerUnit', 'updatedAt'])
+            && request.resource.data.updatedAt == request.time
+          )
+        );
       allow delete: if isAdmin();
     }
 
     match /menu_items/{dishId} {
       allow get, list: if true;
-      allow create, update: if isAdmin()
+      allow create: if isAdmin()
         && request.resource.data.id == dishId
         && isValidMenuItem(request.resource.data);
+      allow update: if request.resource.data.id == dishId
+        && isValidMenuItem(request.resource.data)
+        && (
+          isAdmin()
+          || (
+            hasHubTab('ocr')
+            && isValidOcrMenuSlotRelease(resource.data, request.resource.data)
+          )
+        );
       allow delete: if isAdmin();
     }
 
     match /menu_costing/{dishId} {
-      allow get, list: if isAdmin();
-      allow create, update: if isAdmin()
+      allow get, list: if isAdmin() || hasHubTab('costing') || hasHubTab('reports');
+      allow create: if isAdmin()
+        && request.resource.data.dishId == dishId
+        && exists(/databases/$(database)/documents/menu_items/$(dishId))
+        && isValidMenuCosting(request.resource.data);
+      allow update: if isAdmin()
         && request.resource.data.dishId == dishId
         && isValidMenuCosting(request.resource.data);
       allow delete: if isAdmin();
@@ -734,6 +951,10 @@ service cloud.firestore {
 
     match /orders/{orderId} {
       allow get, list: if isAdmin()
+        || hasHubTab('ocr')
+        || hasHubTab('palengke')
+        || hasHubTab('prep')
+        || hasHubTab('reports')
         || (isAuthenticated() && resource.data.customerUid == request.auth.uid);
 
       // Customer orders are created strictly via the server-side Admin SDK checkout
@@ -747,6 +968,18 @@ service cloud.firestore {
         && areImmutableFieldsUnchanged(['id', 'customerUid', 'isGuest', 'trackingTokenHash', 'createdAt'])
         && (
           isAdmin()
+          || (
+            hasHubTab('ocr')
+            && isValidOcrOrderUpdate(resource.data, request.resource.data)
+          )
+          || (
+            hasHubTab('prep')
+            && isValidPrepOrderPackUpdate(resource.data, request.resource.data)
+          )
+          || (
+            hasActiveUserRole('manager')
+            && isValidManagerOrderDeliverySync(resource.data, request.resource.data, orderId)
+          )
           || (
             isAuthenticated()
             && resource.data.customerUid == request.auth.uid
@@ -782,6 +1015,9 @@ service cloud.firestore {
     match /delivery_stops/{orderId} {
       // Riders may only read unclaimed packed stops (ready for dispatch) or stops assigned to them.
       allow get, list: if isAdmin()
+        || hasHubTab('prep')
+        || hasHubTab('reports')
+        || hasActiveUserRole('manager')
         || (
           isActiveRiderOnly()
           && (
@@ -790,14 +1026,54 @@ service cloud.firestore {
           )
         );
 
-      allow create: if isAdmin()
-        && request.resource.data.orderId == orderId
-        && isValidDeliveryStop(request.resource.data);
+      allow create: if request.resource.data.orderId == orderId
+        && isValidDeliveryStop(request.resource.data)
+        && (
+          isAdmin()
+          || (
+            hasHubTab('prep')
+            && request.resource.data.fulfillmentStatus == 'packed'
+            && request.resource.data.riderId == ''
+            && !request.resource.data.keys().hasAny([
+              'dispatchedAt', 'deliveredAt', 'podPhotoUrl', 'issueReason', 'issueNote'
+            ])
+            && request.resource.data.updatedAt == request.time
+            && exists(/databases/$(database)/documents/orders/$(orderId))
+            && matchesParentOrderProjection(
+              request.resource.data,
+              get(/databases/$(database)/documents/orders/$(orderId)).data
+            )
+          )
+        );
 
       allow update: if isValidDeliveryStop(request.resource.data)
         && areImmutableFieldsUnchanged(['orderId'])
         && (
           isAdmin()
+          || (
+            hasHubTab('prep')
+            && resource.data.fulfillmentStatus == 'packed'
+            && resource.data.riderId == ''
+            && request.resource.data.fulfillmentStatus == 'packed'
+            && request.resource.data.riderId == ''
+            && !request.resource.data.keys().hasAny([
+              'dispatchedAt', 'deliveredAt', 'podPhotoUrl', 'issueReason', 'issueNote'
+            ])
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.itemsSummary == resource.data.itemsSummary
+            && request.resource.data.totalRtcPouches == resource.data.totalRtcPouches
+            && request.resource.data.totalRtePouches == resource.data.totalRtePouches
+            && request.resource.data.totalPouches == resource.data.totalPouches
+            && exists(/databases/$(database)/documents/orders/$(orderId))
+            && matchesParentOrderProjection(
+              request.resource.data,
+              get(/databases/$(database)/documents/orders/$(orderId)).data
+            )
+          )
+          || (
+            hasActiveUserRole('manager')
+            && isValidManagerStopTransition(resource.data, request.resource.data, orderId)
+          )
           || (
             isActiveRiderOnly()
             && isValidRiderTransition(resource.data, request.resource.data, orderId)

@@ -5,6 +5,7 @@ import { isBootstrappedOwnerEmail } from "@/lib/admin-emails";
 import { getFirebaseAdmin, verifyFirebaseIdToken } from "@/lib/firebase/admin";
 import { COLLECTIONS, DOC_IDS } from "@/lib/firebase/collections";
 import { evaluateOcrResult, normalizeRefNumber } from "@/lib/ocr-logic";
+import { hasHubTabAccess, isUserRole } from "@/lib/rbac";
 import { parseReceiptText, type ParsedReceiptFields } from "@/lib/receipt-text-parser";
 import { checkRateLimit, getClientIp, jsonNoStore, verifySameOrigin } from "@/lib/security";
 import { verifyTrackingToken } from "@/lib/tracking-token";
@@ -196,8 +197,14 @@ export async function POST(request: Request) {
       isAdminClaim = isBootstrappedOwnerEmail(decoded.email) && decoded.email_verified === true;
       if (!isAdminClaim) {
         const userDoc = await db.collection(COLLECTIONS.USERS).doc(decoded.uid).get();
-        const userData = userDoc.exists ? userDoc.data() : null;
-        isAdminClaim = userData?.active === true && userData?.role === "admin";
+        const userData = userDoc.exists ? (userDoc.data() as Record<string, unknown>) : null;
+        if (userData?.active === true && isUserRole(userData.role)) {
+          isAdminClaim = hasHubTabAccess(
+            userData.role,
+            "ocr",
+            Array.isArray(userData.allowedHubTabs) ? (userData.allowedHubTabs as string[]) : null
+          );
+        }
       }
       if (order.customerUid !== decoded.uid && !isAdminClaim) {
         return jsonNoStore({ error: "Not authorized to verify this order." }, 403);

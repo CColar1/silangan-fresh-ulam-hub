@@ -1,6 +1,7 @@
 import { isBootstrappedOwnerEmail } from "@/lib/admin-emails";
 import { getFirebaseAdmin, verifyFirebaseIdToken } from "@/lib/firebase/admin";
 import { COLLECTIONS } from "@/lib/firebase/collections";
+import { hasHubTabAccess, isUserRole } from "@/lib/rbac";
 import { checkRateLimit, getClientIp, jsonNoStore } from "@/lib/security";
 import { verifyTrackingToken } from "@/lib/tracking-token";
 import type { DeliveryIssueReason, DeliveryZoneId, FulfillmentStatus, OcrStatus, PaymentMethod } from "@/types";
@@ -152,8 +153,17 @@ export async function GET(request: Request) {
           } else {
             const userSnap = await db.collection(COLLECTIONS.USERS).doc(decoded.uid).get();
             const userData = userSnap.exists ? (userSnap.data() as Record<string, unknown>) : null;
-            if (userData?.active === true && userData?.role === "admin") {
-              authorized = true;
+            if (userData?.active === true && isUserRole(userData.role)) {
+              const tabs = Array.isArray(userData.allowedHubTabs)
+                ? (userData.allowedHubTabs as string[])
+                : null;
+              if (
+                hasHubTabAccess(userData.role, "ocr", tabs) ||
+                hasHubTabAccess(userData.role, "prep", tabs) ||
+                hasHubTabAccess(userData.role, "reports", tabs)
+              ) {
+                authorized = true;
+              }
             }
           }
         } catch {

@@ -2,12 +2,17 @@ import { FieldValue } from "firebase-admin/firestore";
 import { INITIAL_CO_OWNER_INVITE_EMAIL } from "@/lib/admin-emails";
 import { getFirebaseAdmin, verifyFirebaseIdToken } from "@/lib/firebase/admin";
 import { COLLECTIONS } from "@/lib/firebase/collections";
+import {
+  getDefaultOperationalTabsForRole,
+  isHubRole,
+  isStaffRole,
+  sanitizeCustomHubTabs,
+} from "@/lib/rbac";
 import { checkRateLimit, getClientIp, jsonNoStore, verifySameOrigin } from "@/lib/security";
+import type { OperationalHubTab, StaffRole } from "@/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const ALLOWED_INVITE_ROLES = new Set(["admin", "rider"]);
 
 /**
  * POST /api/auth/claim-invite
@@ -59,18 +64,20 @@ export async function POST(request: Request) {
     const result = await db.runTransaction(async (tx) => {
       const [inviteSnap, userSnap] = await Promise.all([tx.get(inviteRef), tx.get(userRef)]);
 
-      let targetRole: "admin" | "rider" | null = null;
+      let targetRole: StaffRole | null = null;
+      let targetHubTabs: OperationalHubTab[] | undefined;
       let shouldCreateInitialInviteDoc = false;
 
       if (inviteSnap.exists) {
         const invite = inviteSnap.data() as Record<string, unknown>;
-        const role = String(invite.role ?? "");
-        if (
-          invite.active === true &&
-          invite.claimed !== true &&
-          ALLOWED_INVITE_ROLES.has(role)
-        ) {
-          targetRole = role as "admin" | "rider";
+        const role = invite.role;
+        if (invite.active === true && invite.claimed !== true && isStaffRole(role)) {
+          targetRole = role;
+          if (isHubRole(role) && role !== "admin") {
+            const sanitized = sanitizeCustomHubTabs(invite.allowedHubTabs);
+            targetHubTabs =
+              sanitized.length > 0 ? sanitized : getDefaultOperationalTabsForRole(role);
+          }
         }
       } else if (rawEmail === INITIAL_CO_OWNER_INVITE_EMAIL) {
         // One-time initial co-owner invite requested by the store owner.
@@ -100,6 +107,7 @@ export async function POST(request: Request) {
           email: rawEmail,
           role: targetRole,
           active: true,
+          allowedHubTabs: targetHubTabs ?? FieldValue.delete(),
           updatedAt: FieldValue.serverTimestamp(),
         });
       } else {
@@ -110,6 +118,7 @@ export async function POST(request: Request) {
           email: rawEmail,
           role: targetRole,
           active: true,
+          ...(targetHubTabs ? { allowedHubTabs: targetHubTabs } : {}),
           createdAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
         });

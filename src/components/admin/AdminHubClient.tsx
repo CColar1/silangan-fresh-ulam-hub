@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import {
   collection,
+  deleteField,
   doc,
   onSnapshot,
   serverTimestamp,
@@ -33,6 +34,19 @@ import { DEMO_ADMIN_ORDERS, DEMO_DELIVERY_STOPS } from "@/lib/demo-ops";
 import { getFirebaseServices, isFirebaseConfigured } from "@/lib/firebase/client";
 import { COLLECTIONS, DOC_IDS } from "@/lib/firebase/collections";
 import { computeDualModeCosting, formatPhp } from "@/lib/pricing";
+import {
+  ALL_HUB_TABS,
+  ALL_USER_ROLES,
+  canAccessRiderPortal,
+  CUSTOMIZABLE_HUB_TABS,
+  getDefaultOperationalTabsForRole,
+  hasCustomHubTabs,
+  HUB_TAB_META,
+  isHubRole,
+  resolveAllowedHubTabs,
+  ROLE_METADATA,
+  STAFF_ROLES,
+} from "@/lib/rbac";
 import {
   buildPeriodReportSummary,
   formatQuarterKeyLabel,
@@ -50,11 +64,14 @@ import type {
   DaBenchmarksLatest,
   DeliveryStop,
   DishModeStatus,
+  HubTab,
   Ingredient,
   MenuCosting,
   MenuItem,
+  OperationalHubTab,
   Order,
   QuarterlyRolloverMeta,
+  StaffRole,
   UserProfile,
   UserRole,
 } from "@/types";
@@ -64,7 +81,7 @@ import {
   type CleanSlateProposal,
 } from "./QuarterlyCleanSlateModal";
 
-type AdminTab = "ocr" | "palengke" | "prep" | "costing" | "reports" | "settings";
+type AdminTab = HubTab;
 
 const DEFAULT_QUARTERLY_META: QuarterlyRolloverMeta = {
   enabled: true,
@@ -92,8 +109,25 @@ const SEED_BENCHMARKS_INIT: DaBenchmarksLatest = {
 
 export function AdminHubClient() {
   const { settings: liveSettings, menuItems: liveMenu } = useStorefrontData();
-  const { user, role, loading: authLoading } = useAuth();
+  const { user, role, allowedHubTabs, loading: authLoading } = useAuth();
   const configured = isFirebaseConfigured();
+
+  const effectiveTabs = useMemo<HubTab[]>(
+    () => (configured ? allowedHubTabs : [...ALL_HUB_TABS]),
+    [configured, allowedHubTabs]
+  );
+
+  const isFullAdmin = !configured || role === "admin";
+  const canOcr = effectiveTabs.includes("ocr");
+  const canPalengke = effectiveTabs.includes("palengke");
+  const canPrep = effectiveTabs.includes("prep");
+  const canCosting = effectiveTabs.includes("costing");
+  const canReports = effectiveTabs.includes("reports");
+  const canSettings = isFullAdmin && effectiveTabs.includes("settings");
+  const canSeePrices = canOcr || canCosting || canReports;
+  const canEditCosts = canCosting;
+  const canRunCleanSlate = isFullAdmin;
+  const canViewRiderPortal = !configured || canAccessRiderPortal(role);
 
   const [tab, setTab] = useState<AdminTab>("ocr");
   const [orders, setOrders] = useState<Order[]>(configured ? [] : DEMO_ADMIN_ORDERS);
@@ -117,6 +151,17 @@ export function AdminHubClient() {
             email: "colarchrslie@gmail.com",
             role: "admin",
             active: true,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+          {
+            uid: "demo-kitchen",
+            name: "Ate Rosa (Kitchen Prep)",
+            phone: "+639171000003",
+            email: "kitchen@silanganfresh.local",
+            role: "kitchen",
+            active: true,
+            allowedHubTabs: ["palengke", "prep"],
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
           },
@@ -159,8 +204,18 @@ export function AdminHubClient() {
 
   // Staff invite & role management state
   const [inviteEmailDraft, setInviteEmailDraft] = useState<string>("");
-  const [inviteRoleDraft, setInviteRoleDraft] = useState<"admin" | "rider">("admin");
+  const [inviteRoleDraft, setInviteRoleDraft] = useState<StaffRole>("kitchen");
+  const [inviteTabsDraft, setInviteTabsDraft] = useState<OperationalHubTab[]>(
+    getDefaultOperationalTabsForRole("kitchen")
+  );
   const [savingInvite, setSavingInvite] = useState<boolean>(false);
+
+  // Keep active tab pinned to an allowed tab for the user's role/permissions
+  useEffect(() => {
+    if (effectiveTabs.length > 0 && !effectiveTabs.includes(tab)) {
+      setTab(effectiveTabs[0]);
+    }
+  }, [effectiveTabs, tab]);
 
   useEffect(() => {
     setMenuItems(liveMenu);
@@ -173,104 +228,167 @@ export function AdminHubClient() {
 
   useEffect(() => {
     if (!configured || authLoading) return;
-    if (!user || role !== "admin") {
+    if (!user || !isHubRole(role) || effectiveTabs.length === 0) {
       setOrders([]);
       setStops([]);
       setStaff([]);
+      setIngredients([]);
+      setCostings([]);
       setOrdersLoaded(false);
       setStopsLoaded(false);
       setQuarterlyMetaLoaded(false);
       return;
     }
+
     const { db } = getFirebaseServices();
     const onErr = (label: string) => (err: Error) => {
       console.error(`[AdminHub] ${label} listener error:`, err.message);
     };
-    const unsubs = [
-      onSnapshot(
-        collection(db, COLLECTIONS.ORDERS),
-        (snap) => {
-          setOrders(snap.docs.map((d) => d.data() as Order));
-          setOrdersLoaded(true);
-        },
-        (err) => {
-          onErr("orders")(err);
-          setOrdersLoaded(true);
-        }
-      ),
-      onSnapshot(
-        collection(db, COLLECTIONS.DELIVERY_STOPS),
-        (snap) => {
-          setStops(snap.docs.map((d) => d.data() as DeliveryStop));
-          setStopsLoaded(true);
-        },
-        (err) => {
-          onErr("delivery_stops")(err);
-          setStopsLoaded(true);
-        }
-      ),
-      onSnapshot(
-        collection(db, COLLECTIONS.INGREDIENTS),
-        (snap) => {
-          if (!snap.empty) {
-            setIngredients(snap.docs.map((d) => d.data() as Ingredient));
-          }
-        },
-        onErr("ingredients")
-      ),
-      onSnapshot(
-        collection(db, COLLECTIONS.MENU_COSTING),
-        (snap) => {
-          if (!snap.empty) {
-            setCostings(snap.docs.map((d) => d.data() as MenuCosting));
-          }
-        },
-        onErr("menu_costing")
-      ),
-      onSnapshot(
-        doc(db, COLLECTIONS.DA_BENCHMARKS, DOC_IDS.DA_BENCHMARKS_LATEST),
-        (snap) => {
-          if (snap.exists()) setBenchmarks(snap.data() as DaBenchmarksLatest);
-        },
-        onErr("da_benchmarks")
-      ),
-      onSnapshot(
-        doc(db, COLLECTIONS.SYSTEM_META, DOC_IDS.QUARTERLY_ROLLOVER),
-        (snap) => {
-          if (snap.exists()) {
-            const d = snap.data() as Partial<QuarterlyRolloverMeta>;
-            setQuarterlyMeta({
-              enabled: typeof d.enabled === "boolean" ? d.enabled : true,
-              lastCompletedQuarter: String(d.lastCompletedQuarter ?? ""),
-              lastDismissedQuarter: String(d.lastDismissedQuarter ?? ""),
-              lastDeletedOrdersCount: Number(d.lastDeletedOrdersCount ?? 0),
-              lastDeletedStopsCount: Number(d.lastDeletedStopsCount ?? 0),
-              lastExportedAt: d.lastExportedAt,
-              updatedAt: d.updatedAt ?? "",
-            });
-          } else {
-            setQuarterlyMeta(DEFAULT_QUARTERLY_META);
-          }
-          setQuarterlyMetaLoaded(true);
-        },
-        (err) => {
-          onErr("quarterly_rollover")(err);
-          setQuarterlyMetaLoaded(true);
-        }
-      ),
-      onSnapshot(
-        collection(db, COLLECTIONS.USERS),
-        (snap) => {
-          setStaff(snap.docs.map((d) => d.data() as UserProfile));
-        },
-        onErr("users")
-      ),
-    ];
-    return () => unsubs.forEach((u) => u());
-  }, [configured, authLoading, user, role]);
+    const unsubs: Array<() => void> = [];
 
-  // Automatic Quarterly Rollover Popup Check (runs once live data is ready)
+    if (canOcr || canPalengke || canPrep || canReports) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, COLLECTIONS.ORDERS),
+          (snap) => {
+            setOrders(snap.docs.map((d) => d.data() as Order));
+            setOrdersLoaded(true);
+          },
+          (err) => {
+            onErr("orders")(err);
+            setOrdersLoaded(true);
+          }
+        )
+      );
+    } else {
+      setOrders([]);
+      setOrdersLoaded(true);
+    }
+
+    if (canPrep || canReports) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, COLLECTIONS.DELIVERY_STOPS),
+          (snap) => {
+            setStops(snap.docs.map((d) => d.data() as DeliveryStop));
+            setStopsLoaded(true);
+          },
+          (err) => {
+            onErr("delivery_stops")(err);
+            setStopsLoaded(true);
+          }
+        )
+      );
+    } else {
+      setStops([]);
+      setStopsLoaded(true);
+    }
+
+    if (canCosting) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, COLLECTIONS.INGREDIENTS),
+          (snap) => {
+            if (!snap.empty) {
+              setIngredients(snap.docs.map((d) => d.data() as Ingredient));
+            }
+          },
+          onErr("ingredients")
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          doc(db, COLLECTIONS.DA_BENCHMARKS, DOC_IDS.DA_BENCHMARKS_LATEST),
+          (snap) => {
+            if (snap.exists()) setBenchmarks(snap.data() as DaBenchmarksLatest);
+          },
+          onErr("da_benchmarks")
+        )
+      );
+    } else {
+      setIngredients([]);
+    }
+
+    if (canCosting || canReports) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, COLLECTIONS.MENU_COSTING),
+          (snap) => {
+            if (!snap.empty) {
+              setCostings(snap.docs.map((d) => d.data() as MenuCosting));
+            }
+          },
+          onErr("menu_costing")
+        )
+      );
+    } else {
+      setCostings([]);
+    }
+
+    if (canRunCleanSlate) {
+      unsubs.push(
+        onSnapshot(
+          doc(db, COLLECTIONS.SYSTEM_META, DOC_IDS.QUARTERLY_ROLLOVER),
+          (snap) => {
+            if (snap.exists()) {
+              const d = snap.data() as Partial<QuarterlyRolloverMeta>;
+              setQuarterlyMeta({
+                enabled: typeof d.enabled === "boolean" ? d.enabled : true,
+                lastCompletedQuarter: String(d.lastCompletedQuarter ?? ""),
+                lastDismissedQuarter: String(d.lastDismissedQuarter ?? ""),
+                lastDeletedOrdersCount: Number(d.lastDeletedOrdersCount ?? 0),
+                lastDeletedStopsCount: Number(d.lastDeletedStopsCount ?? 0),
+                lastExportedAt: d.lastExportedAt,
+                updatedAt: d.updatedAt ?? "",
+              });
+            } else {
+              setQuarterlyMeta(DEFAULT_QUARTERLY_META);
+            }
+            setQuarterlyMetaLoaded(true);
+          },
+          (err) => {
+            onErr("quarterly_rollover")(err);
+            setQuarterlyMetaLoaded(true);
+          }
+        )
+      );
+    } else {
+      setQuarterlyMetaLoaded(true);
+    }
+
+    if (canSettings) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, COLLECTIONS.USERS),
+          (snap) => {
+            setStaff(snap.docs.map((d) => d.data() as UserProfile));
+          },
+          onErr("users")
+        )
+      );
+    } else {
+      setStaff([]);
+    }
+
+    return () => unsubs.forEach((u) => u());
+  }, [
+    configured,
+    authLoading,
+    user,
+    role,
+    effectiveTabs.length,
+    canOcr,
+    canPalengke,
+    canPrep,
+    canCosting,
+    canReports,
+    canRunCleanSlate,
+    canSettings,
+  ]);
+
+  // Automatic Quarterly Rollover Popup Check (Full Admin / Owner only)
   useEffect(() => {
+    if (!canRunCleanSlate) return;
     if (autoPromptCheckedRef.current) return;
     if (!ordersLoaded || !stopsLoaded || !quarterlyMetaLoaded) return;
     if (!quarterlyMeta.enabled) return;
@@ -310,7 +428,7 @@ export function AdminHubClient() {
       orderIds: pastOrders.map((o) => o.id),
       stopIds: pastStops.map((s) => s.orderId),
     });
-  }, [orders, stops, ordersLoaded, stopsLoaded, quarterlyMeta, quarterlyMetaLoaded]);
+  }, [canRunCleanSlate, orders, stops, ordersLoaded, stopsLoaded, quarterlyMeta, quarterlyMetaLoaded]);
 
   function notify(msg: string) {
     setToast(msg);
@@ -474,12 +592,38 @@ export function AdminHubClient() {
     notify("Exported CSV + JSON backup. No records were deleted.");
   }
 
+  function handleInviteRoleChange(nextRole: StaffRole) {
+    setInviteRoleDraft(nextRole);
+    setInviteTabsDraft(getDefaultOperationalTabsForRole(nextRole));
+  }
+
+  function handleToggleInviteTab(tabId: OperationalHubTab) {
+    setInviteTabsDraft((prev) => {
+      const exists = prev.includes(tabId);
+      if (exists) {
+        if (prev.length <= 1) {
+          notify("Keep at least 1 Merchant Hub tab selected for this role.");
+          return prev;
+        }
+        return prev.filter((t) => t !== tabId);
+      }
+      return CUSTOMIZABLE_HUB_TABS.filter((t) => t === tabId || prev.includes(t));
+    });
+  }
+
   async function handleInviteStaff() {
     const email = inviteEmailDraft.trim().toLowerCase();
     if (!/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(email)) {
       notify("Please enter a valid Google email address.");
       return;
     }
+
+    const isCustomizableHubRole = isHubRole(inviteRoleDraft) && inviteRoleDraft !== "admin";
+    const resolvedInviteTabs = isCustomizableHubRole
+      ? inviteTabsDraft.length > 0
+        ? inviteTabsDraft
+        : getDefaultOperationalTabsForRole(inviteRoleDraft)
+      : undefined;
 
     setSavingInvite(true);
     try {
@@ -493,12 +637,14 @@ export function AdminHubClient() {
           await updateDoc(doc(db, COLLECTIONS.USERS, existingMember.uid), {
             role: inviteRoleDraft,
             active: true,
+            allowedHubTabs: resolvedInviteTabs ?? deleteField(),
             updatedAt: serverTimestamp(),
           });
         }
         await setDoc(doc(db, COLLECTIONS.STAFF_INVITES, email), {
           email,
           role: inviteRoleDraft,
+          ...(resolvedInviteTabs ? { allowedHubTabs: resolvedInviteTabs } : {}),
           active: true,
           claimed: Boolean(existingMember),
           ...(existingMember ? { claimedUid: existingMember.uid } : {}),
@@ -506,10 +652,42 @@ export function AdminHubClient() {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+      } else {
+        setStaff((prev) => {
+          const exists = prev.some((m) => (m.email ?? "").toLowerCase() === email);
+          if (exists) {
+            return prev.map((m) =>
+              (m.email ?? "").toLowerCase() === email
+                ? {
+                    ...m,
+                    role: inviteRoleDraft,
+                    active: true,
+                    allowedHubTabs: resolvedInviteTabs,
+                  }
+                : m
+            );
+          }
+          return [
+            ...prev,
+            {
+              uid: `demo-${Date.now()}`,
+              name: email.split("@")[0] || "Staff Member",
+              phone: "",
+              email,
+              role: inviteRoleDraft,
+              active: true,
+              ...(resolvedInviteTabs ? { allowedHubTabs: resolvedInviteTabs } : {}),
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+          ];
+        });
       }
       setInviteEmailDraft("");
+      const roleLabel = ROLE_METADATA[inviteRoleDraft].label;
+      const portalHint = inviteRoleDraft === "rider" ? "/delivery" : "/admin";
       notify(
-        `Granted ${inviteRoleDraft.toUpperCase()} access to ${email}. They can sign in with Google at /admin or /delivery.`
+        `Granted ${roleLabel} access to ${email}. They can sign in with Google at ${portalHint}.`
       );
     } catch (err) {
       notify(`Could not invite staff: ${err instanceof Error ? err.message : "error"}`);
@@ -525,19 +703,39 @@ export function AdminHubClient() {
   ) {
     if (isBootstrappedOwnerEmail(member.email)) return;
     const prevStaff = staff;
+    const roleChanged = nextRole !== member.role;
+    const nextAllowedTabs = roleChanged
+      ? isHubRole(nextRole) && nextRole !== "admin"
+        ? getDefaultOperationalTabsForRole(nextRole)
+        : undefined
+      : isHubRole(nextRole) && nextRole !== "admin"
+        ? member.allowedHubTabs
+        : undefined;
+
     setStaff((prev) =>
       prev.map((m) =>
-        m.uid === member.uid ? { ...m, role: nextRole, active: nextActive } : m
+        m.uid === member.uid
+          ? {
+              ...m,
+              role: nextRole,
+              active: nextActive,
+              allowedHubTabs: nextAllowedTabs,
+            }
+          : m
       )
     );
     if (configured && user) {
       try {
         const { db } = getFirebaseServices();
-        await updateDoc(doc(db, COLLECTIONS.USERS, member.uid), {
+        const payload: Record<string, unknown> = {
           role: nextRole,
           active: nextActive,
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (roleChanged) {
+          payload.allowedHubTabs = nextAllowedTabs ?? deleteField();
+        }
+        await updateDoc(doc(db, COLLECTIONS.USERS, member.uid), payload);
       } catch (err) {
         setStaff(prevStaff);
         notify(`Could not update staff role: ${err instanceof Error ? err.message : "error"}`);
@@ -545,8 +743,46 @@ export function AdminHubClient() {
       }
     }
     notify(
-      `Updated ${member.email ?? member.name}: ${nextRole.toUpperCase()} (${nextActive ? "Active" : "Revoked"}).`
+      `Updated ${member.email ?? member.name}: ${ROLE_METADATA[nextRole].label} (${nextActive ? "Active" : "Revoked"}).`
     );
+  }
+
+  async function handleToggleMemberHubTab(member: UserProfile, tabId: OperationalHubTab) {
+    if (isBootstrappedOwnerEmail(member.email)) return;
+    if (!isHubRole(member.role) || member.role === "admin") return;
+
+    const currentTabs = resolveAllowedHubTabs(member.role, member.allowedHubTabs).filter(
+      (t): t is OperationalHubTab => t !== "settings"
+    );
+    const hasTab = currentTabs.includes(tabId);
+    if (hasTab && currentTabs.length <= 1) {
+      notify("Keep at least 1 hub tab enabled, or revoke/change the member's role.");
+      return;
+    }
+
+    const nextTabs = hasTab
+      ? currentTabs.filter((t) => t !== tabId)
+      : CUSTOMIZABLE_HUB_TABS.filter((t) => t === tabId || currentTabs.includes(t));
+
+    const prevStaff = staff;
+    setStaff((prev) =>
+      prev.map((m) => (m.uid === member.uid ? { ...m, allowedHubTabs: nextTabs } : m))
+    );
+
+    if (configured && user) {
+      try {
+        const { db } = getFirebaseServices();
+        await updateDoc(doc(db, COLLECTIONS.USERS, member.uid), {
+          allowedHubTabs: nextTabs,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        setStaff(prevStaff);
+        notify(`Could not update tab access: ${err instanceof Error ? err.message : "error"}`);
+        return;
+      }
+    }
+    notify(`Updated hub tabs for ${member.email ?? member.name}.`);
   }
 
   async function handleDismissCleanSlate(skipQuarter: boolean) {
@@ -970,19 +1206,30 @@ export function AdminHubClient() {
             <Store className="h-6 w-6" />
           </div>
           <div>
-            <h1 className="text-xl font-extrabold text-[#1F2421]">Owner Merchant Hub</h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-extrabold text-[#1F2421]">
+                {isFullAdmin ? "Owner Merchant Hub" : "Merchant Hub"}
+              </h1>
+              {configured && (
+                <span className="rounded-full bg-[#FCEEE8] px-2.5 py-0.5 text-[10px] font-extrabold uppercase text-[#C24914]">
+                  {ROLE_METADATA[role].badge}
+                </span>
+              )}
+            </div>
             <p className="text-xs font-medium text-[#525B56]">
               {businessNameDraft} • 3:00 AM–9:30 AM Operations
             </p>
           </div>
         </div>
         <div className="flex gap-2">
-          <Link
-            href="/delivery"
-            className="inline-flex min-h-10 items-center rounded-xl border border-[#0F8A5F]/30 bg-[#E8F6F0] px-3 text-xs font-bold text-[#0F8A5F]"
-          >
-            Rider View
-          </Link>
+          {canViewRiderPortal && (
+            <Link
+              href="/delivery"
+              className="inline-flex min-h-10 items-center rounded-xl border border-[#0F8A5F]/30 bg-[#E8F6F0] px-3 text-xs font-bold text-[#0F8A5F]"
+            >
+              Rider View
+            </Link>
+          )}
           <Link
             href="/"
             className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-[#E7E2D9] px-3 text-xs font-bold text-[#1F2421]"
@@ -1002,7 +1249,7 @@ export function AdminHubClient() {
         </div>
       )}
 
-      {/* 6 Operational Tabs */}
+      {/* Role-Filtered Operational Tabs */}
       <nav className="flex gap-1.5 overflow-x-auto rounded-2xl border border-[#E7E2D9] bg-white p-1.5 shadow-xs">
         {(
           [
@@ -1013,29 +1260,31 @@ export function AdminHubClient() {
             { id: "reports", label: "Reports", icon: FileSpreadsheet },
             { id: "settings", label: "Menu & Staff", icon: Settings },
           ] as const
-        ).map((item) => {
-          const Icon = item.icon;
-          const active = tab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setTab(item.id)}
-              className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
-                active
-                  ? "bg-[#C24914] text-white"
-                  : "text-[#525B56] hover:bg-[#FAF8F5] hover:text-[#1F2421]"
-              }`}
-            >
-              <Icon className="h-4 w-4" />
-              {item.label}
-            </button>
-          );
-        })}
+        )
+          .filter((item) => effectiveTabs.includes(item.id))
+          .map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                  active
+                    ? "bg-[#C24914] text-white"
+                    : "text-[#525B56] hover:bg-[#FAF8F5] hover:text-[#1F2421]"
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                {item.label}
+              </button>
+            );
+          })}
       </nav>
 
       {/* Tab 1: OCR Verification Queue */}
-      {tab === "ocr" && (
+      {tab === "ocr" && canOcr && (
         <section className="space-y-4">
           {orders.map((order) => {
             const isCod = order.payment.method === "cod";
@@ -1176,7 +1425,7 @@ export function AdminHubClient() {
                     </div>
                   )}
 
-                  {order.fulfillmentStatus === "paid_verified" && (
+                  {order.fulfillmentStatus === "paid_verified" && canPrep && (
                     <div className="flex pt-1">
                       <button
                         type="button"
@@ -1196,7 +1445,7 @@ export function AdminHubClient() {
       )}
 
       {/* Tab 2: 3:00 AM Smart Palengke Shopping List */}
-      {tab === "palengke" && (
+      {tab === "palengke" && canPalengke && (
         <section className="space-y-3 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
           <div>
             <h2 className="text-lg font-extrabold text-[#1F2421]">
@@ -1242,21 +1491,23 @@ export function AdminHubClient() {
                         </p>
                       </div>
                     </label>
-                    <div className="flex items-center gap-1.5 text-xs">
-                      <span className="text-[#525B56]">Actual ₱/{row.unit}:</span>
-                      <input
-                        type="number"
-                        step="0.5"
-                        defaultValue={row.unitCost}
-                        onBlur={(e) =>
-                          void handleUpdateIngredientCost(
-                            row.ingredientId,
-                            Number(e.target.value)
-                          )
-                        }
-                        className="w-20 rounded-lg border border-[#E7E2D9] bg-[#FAF8F5] px-2 py-1 text-right font-bold tabular-nums"
-                      />
-                    </div>
+                    {canEditCosts && (
+                      <div className="flex items-center gap-1.5 text-xs">
+                        <span className="text-[#525B56]">Actual ₱/{row.unit}:</span>
+                        <input
+                          type="number"
+                          step="0.5"
+                          defaultValue={row.unitCost}
+                          onBlur={(e) =>
+                            void handleUpdateIngredientCost(
+                              row.ingredientId,
+                              Number(e.target.value)
+                            )
+                          }
+                          className="w-20 rounded-lg border border-[#E7E2D9] bg-[#FAF8F5] px-2 py-1 text-right font-bold tabular-nums"
+                        />
+                      </div>
+                    )}
                   </li>
                 );
               })}
@@ -1266,7 +1517,7 @@ export function AdminHubClient() {
       )}
 
       {/* Tab 3: Split Prep & Packing Station + Live Rider Monitor */}
-      {tab === "prep" && (
+      {tab === "prep" && canPrep && (
         <div className="space-y-4">
           {/* RTE Batch Cook Queue */}
           <section className="rounded-2xl border border-[#C24914]/25 bg-[#FCEEE8]/40 p-4">
@@ -1311,7 +1562,7 @@ export function AdminHubClient() {
                         <span>{order.customer.name}</span>
                         {order.payment.method === "cod" && (
                           <span className="rounded-full bg-[#FCEEE8] px-2 py-0.5 text-[11px] font-extrabold text-[#C24914] tabular-nums">
-                            COD • {formatPhp(order.subtotal)}
+                            {canSeePrices ? `COD • ${formatPhp(order.subtotal)}` : "COD"}
                           </span>
                         )}
                       </h3>
@@ -1397,7 +1648,7 @@ export function AdminHubClient() {
       )}
 
       {/* Tab 4: Dual-Margin Costing Calculator & DA Benchmarks */}
-      {tab === "costing" && (
+      {tab === "costing" && canCosting && (
         <div className="space-y-4">
           {/* Interactive Daily Profit & Break-Even Simulator */}
           <section className="space-y-4 rounded-2xl border border-[#0F8A5F]/30 bg-white p-4 shadow-xs">
@@ -1682,8 +1933,8 @@ export function AdminHubClient() {
         </div>
       )}
 
-      {/* Tab 5: Menu, Zones & Staff Settings */}
-      {tab === "settings" && (
+      {/* Tab 5: Menu, Zones & Staff Settings (Admin / Owner only) */}
+      {tab === "settings" && canSettings && (
         <div className="space-y-4">
           <section className="space-y-3 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
             <h2 className="text-base font-extrabold text-[#1F2421]">Store Identity &amp; Cutoff</h2>
@@ -1757,90 +2008,197 @@ export function AdminHubClient() {
             ))}
           </section>
 
-          <section className="space-y-3 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
+          <section className="space-y-4 rounded-2xl border border-[#E7E2D9] bg-white p-4 shadow-xs">
             <div>
               <h2 className="text-base font-extrabold text-[#1F2421]">
-                Staff Roles &amp; Co-Owner Access
+                Staff Roles &amp; Hub Access Permissions
               </h2>
               <p className="mt-0.5 text-xs text-[#525B56]">
-                Grant revocable Admin (Merchant Hub + Rider) or Rider-only access by Google email.
+                Assign a preset role (Admin, Manager, Cashier, Kitchen, or Rider) and optionally
+                customize individual Merchant Hub tabs per staff member.
               </p>
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              <input
-                type="email"
-                value={inviteEmailDraft}
-                onChange={(e) => setInviteEmailDraft(e.target.value)}
-                placeholder="teammate@gmail.com"
-                className="min-h-11 flex-1 rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3 text-xs font-semibold text-[#1F2421]"
-              />
-              <select
-                aria-label="Invite role"
-                value={inviteRoleDraft}
-                onChange={(e) => setInviteRoleDraft(e.target.value as "admin" | "rider")}
-                className="min-h-11 rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] px-3 text-xs font-bold text-[#1F2421]"
-              >
-                <option value="admin">Full Admin</option>
-                <option value="rider">Rider Only</option>
-              </select>
-              <button
-                type="button"
-                disabled={savingInvite || !inviteEmailDraft.trim()}
-                onClick={() => void handleInviteStaff()}
-                className="min-h-11 rounded-xl bg-[#0F8A5F] px-4 text-xs font-extrabold text-white disabled:opacity-45"
-              >
-                {savingInvite ? "Saving…" : "Grant Access"}
-              </button>
+            {/* Invite Staff Form */}
+            <div className="space-y-3 rounded-xl border border-[#E7E2D9] bg-[#FAF8F5] p-3">
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="email"
+                  value={inviteEmailDraft}
+                  onChange={(e) => setInviteEmailDraft(e.target.value)}
+                  placeholder="teammate@gmail.com"
+                  className="min-h-11 min-w-[200px] flex-1 rounded-xl border border-[#E7E2D9] bg-white px-3 text-xs font-semibold text-[#1F2421]"
+                />
+                <select
+                  aria-label="Invite role"
+                  value={inviteRoleDraft}
+                  onChange={(e) => handleInviteRoleChange(e.target.value as StaffRole)}
+                  className="min-h-11 rounded-xl border border-[#E7E2D9] bg-white px-3 text-xs font-bold text-[#1F2421]"
+                >
+                  {STAFF_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {ROLE_METADATA[r].label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={savingInvite || !inviteEmailDraft.trim()}
+                  onClick={() => void handleInviteStaff()}
+                  className="min-h-11 rounded-xl bg-[#0F8A5F] px-4 text-xs font-extrabold text-white disabled:opacity-45"
+                >
+                  {savingInvite ? "Saving…" : "Grant Access"}
+                </button>
+              </div>
+
+              <p className="text-[11px] font-medium text-[#525B56]">
+                <strong className="text-[#1F2421]">{ROLE_METADATA[inviteRoleDraft].label}:</strong>{" "}
+                {ROLE_METADATA[inviteRoleDraft].summary}
+              </p>
+
+              {/* Custom Per-Tab Checkboxes for non-admin hub roles */}
+              {isHubRole(inviteRoleDraft) && inviteRoleDraft !== "admin" && (
+                <div className="space-y-2 border-t border-[#E7E2D9] pt-2.5">
+                  <p className="text-[11px] font-extrabold uppercase tracking-wide text-[#525B56]">
+                    Hub Tabs for This Invite (Customize Any Tab)
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {HUB_TAB_META.map((tabMeta) => {
+                      if (tabMeta.adminOnly) {
+                        return (
+                          <span
+                            key={tabMeta.id}
+                            title="Restricted to Full Admin / Owner accounts"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-[#E7E2D9] bg-white/60 px-2.5 py-1.5 text-[11px] font-semibold text-[#525B56] opacity-70"
+                          >
+                            {tabMeta.shortLabel} (Admin only)
+                          </span>
+                        );
+                      }
+                      const checked = inviteTabsDraft.includes(tabMeta.id as OperationalHubTab);
+                      return (
+                        <label
+                          key={tabMeta.id}
+                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition ${
+                            checked
+                              ? "border-[#0F8A5F] bg-[#E8F6F0] text-[#0F8A5F]"
+                              : "border-[#E7E2D9] bg-white text-[#525B56]"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => handleToggleInviteTab(tabMeta.id as OperationalHubTab)}
+                            className="h-3.5 w-3.5 accent-[#0F8A5F]"
+                          />
+                          {tabMeta.shortLabel}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
-            <div className="space-y-2">
+            {/* Active & Revoked Staff Directory */}
+            <div className="space-y-2.5">
               {staff.map((member) => {
                 const isPrimaryOwner = isBootstrappedOwnerEmail(member.email);
+                const isCustomizableMember =
+                  !isPrimaryOwner && isHubRole(member.role) && member.role !== "admin";
+                const memberTabs = resolveAllowedHubTabs(member.role, member.allowedHubTabs);
+                const isCustomized = hasCustomHubTabs(member.role, member.allowedHubTabs);
+
                 return (
                   <div
                     key={member.uid}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FAF8F5] px-3 py-2.5 text-xs"
+                    className="space-y-2.5 rounded-xl bg-[#FAF8F5] px-3 py-3 text-xs"
                   >
-                    <div>
-                      <p className="font-bold text-[#1F2421]">{member.name}</p>
-                      <p className="text-[#525B56]">{member.email ?? member.phone}</p>
-                    </div>
-                    {isPrimaryOwner ? (
-                      <span className="rounded-full bg-[#FCEEE8] px-2.5 py-1 font-extrabold uppercase text-[#C24914]">
-                        Primary Owner
-                      </span>
-                    ) : (
-                      <div className="flex items-center gap-1.5">
-                        <select
-                          aria-label={`Role for ${member.email ?? member.name}`}
-                          value={member.role}
-                          onChange={(e) =>
-                            void handleUpdateStaffAccess(
-                              member,
-                              e.target.value as UserRole,
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-bold text-[#1F2421]">{member.name}</p>
+                          {isCustomized && (
+                            <span className="rounded-full bg-[#E8F6F0] px-2 py-0.5 text-[10px] font-extrabold uppercase text-[#0F8A5F]">
+                              Custom Tabs
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[#525B56]">{member.email ?? member.phone}</p>
+                      </div>
+                      {isPrimaryOwner ? (
+                        <span className="rounded-full bg-[#FCEEE8] px-2.5 py-1 font-extrabold uppercase text-[#C24914]">
+                          Primary Owner
+                        </span>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <select
+                            aria-label={`Role for ${member.email ?? member.name}`}
+                            value={member.role}
+                            onChange={(e) =>
+                              void handleUpdateStaffAccess(
+                                member,
+                                e.target.value as UserRole,
+                                member.active
+                              )
+                            }
+                            className="rounded-lg border border-[#E7E2D9] bg-white px-2 py-1 text-xs font-bold text-[#1F2421]"
+                          >
+                            {ALL_USER_ROLES.map((r) => (
+                              <option key={r} value={r}>
+                                {ROLE_METADATA[r].label}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleUpdateStaffAccess(member, member.role, !member.active)
+                            }
+                            className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold ${
                               member.active
-                            )
-                          }
-                          className="rounded-lg border border-[#E7E2D9] bg-white px-2 py-1 text-xs font-bold text-[#1F2421]"
-                        >
-                          <option value="admin">Admin</option>
-                          <option value="rider">Rider</option>
-                          <option value="customer">Customer</option>
-                        </select>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleUpdateStaffAccess(member, member.role, !member.active)
-                          }
-                          className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold ${
-                            member.active
-                              ? "bg-[#E8F6F0] text-[#0F8A5F]"
-                              : "bg-[#FEE2E2] text-[#991B1B]"
-                          }`}
-                        >
-                          {member.active ? "Active" : "Revoked"}
-                        </button>
+                                ? "bg-[#E8F6F0] text-[#0F8A5F]"
+                                : "bg-[#FEE2E2] text-[#991B1B]"
+                            }`}
+                          >
+                            {member.active ? "Active" : "Revoked"}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Inline Per-Tab Checkboxes for Manager / Cashier / Kitchen */}
+                    {isCustomizableMember && (
+                      <div className="flex flex-wrap items-center gap-1.5 border-t border-[#E7E2D9] pt-2">
+                        <span className="mr-1 text-[10px] font-extrabold uppercase tracking-wide text-[#525B56]">
+                          Allowed Tabs:
+                        </span>
+                        {HUB_TAB_META.filter((m) => !m.adminOnly).map((tabMeta) => {
+                          const enabled = memberTabs.includes(tabMeta.id);
+                          return (
+                            <label
+                              key={tabMeta.id}
+                              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold transition ${
+                                enabled
+                                  ? "border-[#0F8A5F] bg-[#E8F6F0] text-[#0F8A5F]"
+                                  : "border-[#E7E2D9] bg-white text-[#525B56]"
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={enabled}
+                                onChange={() =>
+                                  void handleToggleMemberHubTab(
+                                    member,
+                                    tabMeta.id as OperationalHubTab
+                                  )
+                                }
+                                className="h-3.5 w-3.5 accent-[#0F8A5F]"
+                              />
+                              {tabMeta.shortLabel}
+                            </label>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1852,7 +2210,7 @@ export function AdminHubClient() {
       )}
 
       {/* Tab 6: Reports Export & Quarterly Clean Slate */}
-      {tab === "reports" && (
+      {tab === "reports" && canReports && (
         <AdminReportsPanel
           businessName={businessNameDraft.trim() || liveSettings.businessName}
           orders={orders}
@@ -1860,8 +2218,10 @@ export function AdminHubClient() {
           menuItems={menuItems}
           costings={costings}
           quarterlyMeta={quarterlyMeta}
+          canRunCleanSlate={canRunCleanSlate}
           onToggleAutoPrompt={handleToggleQuarterlyAutoPrompt}
           onRequestCleanSlate={(proposal) => {
+            if (!canRunCleanSlate) return;
             setCleanSlateError(null);
             setCleanSlateProposal(proposal);
           }}
@@ -1869,8 +2229,8 @@ export function AdminHubClient() {
         />
       )}
 
-      {/* Quarterly Auto-Export & Clean Slate Approval Popup */}
-      {cleanSlateProposal && (
+      {/* Quarterly Auto-Export & Clean Slate Approval Popup (Full Admin / Owner only) */}
+      {canRunCleanSlate && cleanSlateProposal && (
         <QuarterlyCleanSlateModal
           proposal={cleanSlateProposal}
           processing={cleanSlateProcessing}

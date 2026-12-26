@@ -8,7 +8,7 @@ export const metadata = {
 export default function DeliveryLayout({ children }: { children: ReactNode }) {
   return (
     <div className="sunlight-mode min-h-screen">
-      <RoleGuard allowedRoles={["rider", "admin"]} portalName="Delivery Rider Portal">
+      <RoleGuard allowedRoles={["rider", "admin", "manager"]} portalName="Delivery Rider Portal">
         {children}
       </RoleGuard>
     </div>

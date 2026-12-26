@@ -38,6 +38,7 @@ interface AdminReportsPanelProps {
   menuItems: MenuItem[];
   costings: MenuCosting[];
   quarterlyMeta: QuarterlyRolloverMeta;
+  canRunCleanSlate?: boolean;
   onToggleAutoPrompt: (nextEnabled: boolean) => Promise<void>;
   onRequestCleanSlate: (proposal: CleanSlateProposal) => void;
   onNotify: (msg: string) => void;
@@ -68,6 +69,7 @@ export function AdminReportsPanel({
   menuItems,
   costings,
   quarterlyMeta,
+  canRunCleanSlate = true,
   onToggleAutoPrompt,
   onRequestCleanSlate,
   onNotify,
@@ -353,112 +355,123 @@ export function AdminReportsPanel({
         )}
       </section>
 
-      {/* Quarterly Auto-Export & Clean Slate Schedule */}
-      <section className="space-y-4 rounded-2xl border-2 border-[#C24914]/30 bg-white p-4 shadow-xs">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FCEEE8] text-[#C24914]">
-              <CalendarClock className="h-5 w-5" />
+      {/* Quarterly Auto-Export & Clean Slate Schedule (Owner / Full Admin only) */}
+      {canRunCleanSlate ? (
+        <section className="space-y-4 rounded-2xl border-2 border-[#C24914]/30 bg-white p-4 shadow-xs">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FCEEE8] text-[#C24914]">
+                <CalendarClock className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-extrabold text-[#1F2421]">
+                  Quarterly Auto-Export &amp; Clean Slate
+                </h3>
+                <p className="mt-0.5 text-xs text-[#525B56]">
+                  At the start of every new quarter (Jan 1, Apr 1, Jul 1, Oct 1 PHT), Merchant Hub
+                  shows an <strong>approval popup</strong> to auto-export your previous quarter&apos;s
+                  report and start fresh. Nothing is ever deleted without your approval.
+                </p>
+              </div>
             </div>
-            <div>
-              <h3 className="text-base font-extrabold text-[#1F2421]">
-                Quarterly Auto-Export &amp; Clean Slate
-              </h3>
-              <p className="mt-0.5 text-xs text-[#525B56]">
-                At the start of every new quarter (Jan 1, Apr 1, Jul 1, Oct 1 PHT), Merchant Hub
-                shows an <strong>approval popup</strong> to auto-export your previous quarter&apos;s
-                report and start fresh. Nothing is ever deleted without your approval.
+
+            <button
+              type="button"
+              disabled={togglingAuto}
+              onClick={() => void handleToggleSwitch()}
+              className={`inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl px-3.5 text-xs font-extrabold transition ${
+                quarterlyMeta.enabled
+                  ? "bg-[#0F8A5F] text-white"
+                  : "border border-[#E7E2D9] bg-[#FAF8F5] text-[#525B56]"
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {quarterlyMeta.enabled ? "Auto-Prompt: ON" : "Auto-Prompt: PAUSED"}
+            </button>
+          </div>
+
+          {/* Schedule Status Grid */}
+          <div className="grid gap-2.5 sm:grid-cols-3 text-xs tabular-nums">
+            <div className="rounded-xl bg-[#FAF8F5] p-3">
+              <p className="font-bold text-[#525B56]">Current Quarter (PHT)</p>
+              <p className="mt-1 text-sm font-extrabold text-[#1F2421]">
+                {quarterCtx.current.label}
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#525B56]">
+                {quarterCtx.current.startDate} to {quarterCtx.current.endDate}
+              </p>
+            </div>
+            <div className="rounded-xl bg-[#FAF8F5] p-3">
+              <p className="font-bold text-[#525B56]">Next Quarterly Rollover</p>
+              <p className="mt-1 text-sm font-extrabold text-[#C24914]">
+                {quarterCtx.current.nextQuarterStartDate}
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#525B56]">
+                Popup asks your approval first
+              </p>
+            </div>
+            <div className="rounded-xl bg-[#FAF8F5] p-3">
+              <p className="font-bold text-[#525B56]">Last Clean Slate</p>
+              <p className="mt-1 text-sm font-extrabold text-[#0F8A5F]">
+                {quarterlyMeta.lastCompletedQuarter
+                  ? formatQuarterKeyLabel(quarterlyMeta.lastCompletedQuarter)
+                  : quarterlyMeta.lastExportedAt
+                    ? "Manual Clean Slate"
+                    : "Not yet run"}
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#525B56]">
+                {quarterlyMeta.lastExportedAt
+                  ? `${formatMetaTimestamp(quarterlyMeta.lastExportedAt)} (${quarterlyMeta.lastDeletedOrdersCount} orders cleared)`
+                  : "No records cleared yet"}
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={togglingAuto}
-            onClick={() => void handleToggleSwitch()}
-            className={`inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl px-3.5 text-xs font-extrabold transition ${
-              quarterlyMeta.enabled
-                ? "bg-[#0F8A5F] text-white"
-                : "border border-[#E7E2D9] bg-[#FAF8F5] text-[#525B56]"
-            }`}
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            {quarterlyMeta.enabled ? "Auto-Prompt: ON" : "Auto-Prompt: PAUSED"}
-          </button>
-        </div>
+          {/* Safe Protection Notice */}
+          <div className="flex items-start gap-2 rounded-xl bg-[#E8F6F0]/70 px-3 py-2.5 text-xs text-[#1F2421]">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0F8A5F]" />
+            <p>
+              <strong>Clean Slate only clears Orders &amp; Delivery Stops</strong> after your CSV +
+              JSON backup downloads. Menu items, palengke costs, store settings, and accounts are
+              always preserved.
+            </p>
+          </div>
 
-        {/* Schedule Status Grid */}
-        <div className="grid gap-2.5 sm:grid-cols-3 text-xs tabular-nums">
-          <div className="rounded-xl bg-[#FAF8F5] p-3">
-            <p className="font-bold text-[#525B56]">Current Quarter (PHT)</p>
-            <p className="mt-1 text-sm font-extrabold text-[#1F2421]">
-              {quarterCtx.current.label}
-            </p>
-            <p className="mt-0.5 text-[11px] text-[#525B56]">
-              {quarterCtx.current.startDate} to {quarterCtx.current.endDate}
-            </p>
-          </div>
-          <div className="rounded-xl bg-[#FAF8F5] p-3">
-            <p className="font-bold text-[#525B56]">Next Quarterly Rollover</p>
-            <p className="mt-1 text-sm font-extrabold text-[#C24914]">
-              {quarterCtx.current.nextQuarterStartDate}
-            </p>
-            <p className="mt-0.5 text-[11px] text-[#525B56]">
-              Popup asks your approval first
-            </p>
-          </div>
-          <div className="rounded-xl bg-[#FAF8F5] p-3">
-            <p className="font-bold text-[#525B56]">Last Clean Slate</p>
-            <p className="mt-1 text-sm font-extrabold text-[#0F8A5F]">
-              {quarterlyMeta.lastCompletedQuarter
-                ? formatQuarterKeyLabel(quarterlyMeta.lastCompletedQuarter)
-                : quarterlyMeta.lastExportedAt
-                  ? "Manual Clean Slate"
-                  : "Not yet run"}
-            </p>
-            <p className="mt-0.5 text-[11px] text-[#525B56]">
-              {quarterlyMeta.lastExportedAt
-                ? `${formatMetaTimestamp(quarterlyMeta.lastExportedAt)} (${quarterlyMeta.lastDeletedOrdersCount} orders cleared)`
-                : "No records cleared yet"}
-            </p>
-          </div>
-        </div>
+          {/* Manual Trigger Buttons (Both open Approval Popup first!) */}
+          <div className="grid gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              disabled={pastQuarterOrders.length === 0 && pastQuarterStops.length === 0}
+              onClick={openPastQuarterApproval}
+              className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border-2 border-[#C24914]/40 bg-[#FCEEE8] px-4 text-xs font-extrabold text-[#C24914] disabled:opacity-45"
+            >
+              <RefreshCw className="h-4 w-4" />
+              {pastQuarterOrders.length > 0 || pastQuarterStops.length > 0
+                ? `Close ${quarterCtx.previous.label} & Earlier (${pastQuarterOrders.length} orders)…`
+                : `No Past-Quarter Orders (${quarterCtx.previous.label})`}
+            </button>
 
-        {/* Safe Protection Notice */}
-        <div className="flex items-start gap-2 rounded-xl bg-[#E8F6F0]/70 px-3 py-2.5 text-xs text-[#1F2421]">
+            <button
+              type="button"
+              disabled={orders.length === 0 && stops.length === 0}
+              onClick={openFullCleanSlateApproval}
+              className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-[#C24914] px-4 text-xs font-extrabold text-white disabled:opacity-45"
+            >
+              <Trash2 className="h-4 w-4" />
+              Start Fresh / Clean Slate All ({orders.length} orders)…
+            </button>
+          </div>
+        </section>
+      ) : (
+        <section className="flex items-start gap-2.5 rounded-2xl border border-[#E7E2D9] bg-[#FAF8F5] p-4 text-xs text-[#525B56]">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0F8A5F]" />
           <p>
-            <strong>Clean Slate only clears Orders &amp; Delivery Stops</strong> after your CSV +
-            JSON backup downloads. Menu items, palengke costs, store settings, and accounts are
-            always preserved.
+            You can view and export all sales &amp; operations reports above.{" "}
+            <strong className="text-[#1F2421]">Quarterly Clean Slate</strong> record deletion is
+            restricted to Full Admin / Owner accounts.
           </p>
-        </div>
-
-        {/* Manual Trigger Buttons (Both open Approval Popup first!) */}
-        <div className="grid gap-2 sm:grid-cols-2">
-          <button
-            type="button"
-            disabled={pastQuarterOrders.length === 0 && pastQuarterStops.length === 0}
-            onClick={openPastQuarterApproval}
-            className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border-2 border-[#C24914]/40 bg-[#FCEEE8] px-4 text-xs font-extrabold text-[#C24914] disabled:opacity-45"
-          >
-            <RefreshCw className="h-4 w-4" />
-            {pastQuarterOrders.length > 0 || pastQuarterStops.length > 0
-              ? `Close ${quarterCtx.previous.label} & Earlier (${pastQuarterOrders.length} orders)…`
-              : `No Past-Quarter Orders (${quarterCtx.previous.label})`}
-          </button>
-
-          <button
-            type="button"
-            disabled={orders.length === 0 && stops.length === 0}
-            onClick={openFullCleanSlateApproval}
-            className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-[#C24914] px-4 text-xs font-extrabold text-white disabled:opacity-45"
-          >
-            <Trash2 className="h-4 w-4" />
-            Start Fresh / Clean Slate All ({orders.length} orders)…
-          </button>
-        </div>
-      </section>
+        </section>
+      )}
     </div>
   );
 }

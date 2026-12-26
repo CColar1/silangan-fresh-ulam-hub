@@ -9,6 +9,7 @@ import { InstallPromptCard } from "@/components/pwa/InstallPromptCard";
 import { useStorefrontData } from "@/hooks/useStorefrontData";
 import { loadSavedGuestOrders } from "@/lib/guest-tracking";
 import { formatPhp } from "@/lib/pricing";
+import { canAccessRiderPortal, isHubRole } from "@/lib/rbac";
 import type { DishMode, MenuItem, StoreSettings } from "@/types";
 import { CutoffCountdownBanner } from "./CutoffCountdownBanner";
 import { DualModeDishCard } from "./DualModeDishCard";
@@ -210,26 +211,26 @@ export function StorefrontClient({
         )}
 
         {/* Staff Portal Footer (hidden from guests & regular customers) */}
-        {user && (role === "admin" || role === "rider") && (
+        {user && (isHubRole(role) || canAccessRiderPortal(role)) && (
           <footer className="mt-4 flex flex-wrap items-center justify-center gap-4 border-t border-[#E7E2D9] pt-5 text-xs font-semibold text-[#525B56]">
-            <Link
-              href="/delivery"
-              className="inline-flex items-center gap-1.5 hover:text-[#0F8A5F]"
-            >
-              <Bike className="h-4 w-4 text-[#0F8A5F]" />
-              Rider Portal
-            </Link>
-            {role === "admin" && (
-              <>
-                <span aria-hidden="true">•</span>
-                <Link
-                  href="/admin"
-                  className="inline-flex items-center gap-1.5 hover:text-[#C24914]"
-                >
-                  <Store className="h-4 w-4 text-[#C24914]" />
-                  Owner Merchant Hub
-                </Link>
-              </>
+            {canAccessRiderPortal(role) && (
+              <Link
+                href="/delivery"
+                className="inline-flex items-center gap-1.5 hover:text-[#0F8A5F]"
+              >
+                <Bike className="h-4 w-4 text-[#0F8A5F]" />
+                Rider Portal
+              </Link>
+            )}
+            {canAccessRiderPortal(role) && isHubRole(role) && <span aria-hidden="true">•</span>}
+            {isHubRole(role) && (
+              <Link
+                href="/admin"
+                className="inline-flex items-center gap-1.5 hover:text-[#C24914]"
+              >
+                <Store className="h-4 w-4 text-[#C24914]" />
+                {role === "admin" ? "Owner Merchant Hub" : "Merchant Hub"}
+              </Link>
             )}
           </footer>
         )}

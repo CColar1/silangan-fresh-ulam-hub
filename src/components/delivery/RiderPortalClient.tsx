@@ -88,7 +88,7 @@ export function RiderPortalClient() {
 
   useEffect(() => {
     if (!configured || authLoading) return;
-    if (!user || (role !== "admin" && role !== "rider")) {
+    if (!user || (role !== "admin" && role !== "manager" && role !== "rider")) {
       setStops([]);
       return;
     }
@@ -96,7 +96,7 @@ export function RiderPortalClient() {
     const stopsCol = collection(db, COLLECTIONS.DELIVERY_STOPS);
     setListenerError(null);
 
-    if (role === "admin") {
+    if (role === "admin" || role === "manager") {
       // Read delivery_stops directly (no composite index needed; shows all active dates)
       const unsub = onSnapshot(
         stopsCol,
@@ -299,8 +299,8 @@ export function RiderPortalClient() {
 
     await updateDoc(doc(db, COLLECTIONS.DELIVERY_STOPS, targetOrderId), stopUpdate);
 
-    // When owner/admin completes drop-off, keep orders/{orderId} in sync too (best-effort)
-    if (role === "admin") {
+    // When owner/admin or manager completes drop-off, keep orders/{orderId} in sync too (best-effort)
+    if (role === "admin" || role === "manager") {
       try {
         const orderUpdate: Record<string, unknown> = {
           fulfillmentStatus: "delivered",
@@ -714,7 +714,7 @@ export function RiderPortalClient() {
             <strong className="text-[#0D110F]">Mark Packed (Send to Rider Portal)</strong> in the
             Owner Merchant Hub.
           </p>
-          {role === "admin" && (
+          {(role === "admin" || role === "manager") && (
             <Link
               href="/admin"
               className="inline-flex min-h-11 items-center justify-center rounded-xl bg-[#0F8A5F] px-4 text-xs font-extrabold text-white"

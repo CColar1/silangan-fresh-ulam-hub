@@ -4,6 +4,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { CheckCircle2, Eye, EyeOff, KeyRound, Lock, LogIn, Mail, ShieldAlert } from "lucide-react";
 import { useAuth } from "./AuthProvider";
+import { isHubRole } from "@/lib/rbac";
 import type { UserRole } from "@/types";
 
 interface RoleGuardProps {
@@ -305,10 +306,14 @@ export function RoleGuard({ allowedRoles, portalName, children }: RoleGuardProps
           </p>
           <div className="mt-5 flex flex-col gap-2">
             <Link
-              href={role === "rider" ? "/delivery" : "/"}
+              href={role === "rider" ? "/delivery" : isHubRole(role) ? "/admin" : "/"}
               className="inline-flex min-h-12 w-full items-center justify-center rounded-xl bg-[#0F8A5F] px-4 py-3 text-sm font-semibold text-white"
             >
-              {role === "rider" ? "Go to Delivery Rider Portal" : "Go to Storefront"}
+              {role === "rider"
+                ? "Go to Delivery Rider Portal"
+                : isHubRole(role)
+                  ? "Go to Merchant Hub"
+                  : "Go to Storefront"}
             </Link>
             <button
               type="button"

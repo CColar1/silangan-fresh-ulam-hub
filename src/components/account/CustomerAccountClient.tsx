@@ -29,6 +29,7 @@ import {
 } from "@/components/checkout/ShareLocationField";
 import { useStorefrontData } from "@/hooks/useStorefrontData";
 import { formatAuthError } from "@/lib/auth-errors";
+import { canAccessRiderPortal, isHubRole, ROLE_METADATA } from "@/lib/rbac";
 import type { CustomerLocationPin } from "@/types";
 
 export function CustomerAccountClient() {
@@ -510,7 +511,7 @@ export function CustomerAccountClient() {
                     </h1>
                     {role !== "customer" && (
                       <span className="rounded-full bg-[#FCEEE8] px-2 py-0.5 text-[10px] font-extrabold uppercase text-[#C24914]">
-                        {role}
+                        {ROLE_METADATA[role].badge}
                       </span>
                     )}
                   </div>
@@ -531,25 +532,27 @@ export function CustomerAccountClient() {
               </button>
             </div>
 
-            {/* Staff Quick Links (only shown for authorized Admins/Riders) */}
-            {(role === "admin" || role === "rider") && (
+            {/* Staff Quick Links (only shown for authorized Staff/Admins/Riders) */}
+            {(isHubRole(role) || canAccessRiderPortal(role)) && (
               <div className="flex flex-wrap gap-2 border-t border-[#E7E2D9] pt-3">
-                {role === "admin" && (
+                {isHubRole(role) && (
                   <Link
                     href="/admin"
                     className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-[#FCEEE8] px-3 text-xs font-extrabold text-[#C24914]"
                   >
                     <Store className="h-3.5 w-3.5" />
-                    Owner Merchant Hub
+                    {role === "admin" ? "Owner Merchant Hub" : "Merchant Hub"}
                   </Link>
                 )}
-                <Link
-                  href="/delivery"
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-[#E8F6F0] px-3 text-xs font-extrabold text-[#0F8A5F]"
-                >
-                  <Bike className="h-3.5 w-3.5" />
-                  Rider Portal
-                </Link>
+                {canAccessRiderPortal(role) && (
+                  <Link
+                    href="/delivery"
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-[#E8F6F0] px-3 text-xs font-extrabold text-[#0F8A5F]"
+                  >
+                    <Bike className="h-3.5 w-3.5" />
+                    Rider Portal
+                  </Link>
+                )}
               </div>
             )}
           </header>
