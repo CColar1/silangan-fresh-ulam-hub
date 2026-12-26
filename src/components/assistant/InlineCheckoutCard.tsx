@@ -32,7 +32,7 @@ import {
 import { useStorefrontData } from "@/hooks/useStorefrontData";
 import { getFirebaseServices } from "@/lib/firebase/client";
 import { COLLECTIONS, STORAGE_PATHS } from "@/lib/firebase/collections";
-import { buildTrackingPath, saveTrackedOrder } from "@/lib/guest-tracking";
+import { buildTrackingPath, saveGuestTrackedOrder } from "@/lib/guest-tracking";
 import { formatPhp } from "@/lib/pricing";
 import { getActiveCutoffSchedule } from "@/lib/time";
 import type { CustomerLocationPin, DeliveryZoneId, PaymentMethod } from "@/types";
@@ -249,7 +249,7 @@ export function InlineCheckoutCard({
         await new Promise((r) => window.setTimeout(r, 450));
         setUploadProgress(100);
         const demoId = `DEMO-${Date.now().toString(36).toUpperCase()}`;
-        saveTrackedOrder({
+        saveGuestTrackedOrder({
           orderId: demoId,
           subtotal,
           paymentMethod,
@@ -333,18 +333,20 @@ export function InlineCheckoutCard({
       const finalZone = payload.zone ?? assignedZone.id;
       const finalWindow = payload.deliveryWindow ?? assignedZone.window;
 
-      saveTrackedOrder({
-        orderId,
-        trackingToken,
-        subtotal: finalSubtotal,
-        paymentMethod,
-        deliveryDate: finalDeliveryDate,
-        zone: finalZone,
-        deliveryWindow: finalWindow,
-        itemsSummary,
-        isGuest: isGuestOrder,
-        createdAt: new Date().toISOString(),
-      });
+      if (isGuestOrder) {
+        saveGuestTrackedOrder({
+          orderId,
+          trackingToken,
+          subtotal: finalSubtotal,
+          paymentMethod,
+          deliveryDate: finalDeliveryDate,
+          zone: finalZone,
+          deliveryWindow: finalWindow,
+          itemsSummary,
+          isGuest: true,
+          createdAt: new Date().toISOString(),
+        });
+      }
 
       if (paymentMethod === "cod") {
         setUploadProgress(100);

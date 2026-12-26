@@ -12,18 +12,21 @@ import {
   Clock,
   Copy,
   LogIn,
+  LogOut,
   PackageCheck,
   PackageSearch,
   RefreshCw,
   ShoppingBag,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import type { TrackedOrderView } from "@/app/api/orders/track/route";
 import {
   buildTrackingPath,
-  loadSavedTrackedOrders,
-  saveTrackedOrder,
+  clearSavedGuestOrders,
+  loadSavedGuestOrders,
+  saveGuestTrackedOrder,
   type SavedTrackedOrder,
 } from "@/lib/guest-tracking";
 import { formatPhp } from "@/lib/pricing";
@@ -32,6 +35,7 @@ import type { FulfillmentStatus } from "@/types";
 interface DisplayOrder extends TrackedOrderView {
   trackingToken?: string;
   isDemo?: boolean;
+  openedViaLink?: boolean;
 }
 
 const PROGRESS_STEPS: Array<{
@@ -108,7 +112,7 @@ function demoToDisplayOrder(saved: SavedTrackedOrder): DisplayOrder {
   return {
     orderId: saved.orderId,
     trackingToken: saved.trackingToken,
-    isGuest: saved.isGuest,
+    isGuest: true,
     isDemo: true,
     deliveryDate: saved.deliveryDate,
     zone: saved.zone,
@@ -136,7 +140,7 @@ function demoToDisplayOrder(saved: SavedTrackedOrder): DisplayOrder {
 }
 
 export function OrderTrackerClient() {
-  const { user, configured, signInWithGoogle } = useAuth();
+  const { user, loading: authLoading, configured, signInWithGoogle, signOut } = useAuth();
   const [orders, setOrders] = useState<DisplayOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -146,18 +150,13 @@ export function OrderTrackerClient() {
 
   const loadOrders = useCallback(
     async (isManual = false) => {
+      if (authLoading) return;
       if (isManual) setRefreshing(true);
       setError(null);
 
       try {
         const merged = new Map<string, DisplayOrder>();
-        const savedList = loadSavedTrackedOrders();
-        const tokenByOrderId = new Map<string, string>();
-        for (const s of savedList) {
-          if (s.trackingToken) tokenByOrderId.set(s.orderId, s.trackingToken);
-        }
 
-        // 1. Check URL query params (?orderId=...&token=...)
         let urlOrderId = "";
         let urlToken = "";
         if (typeof window !== "undefined") {
@@ -166,82 +165,92 @@ export function OrderTrackerClient() {
           urlToken = (params.get("token") ?? "").trim();
         }
 
-        const tokenTargets = new Map<string, string>();
-        if (urlOrderId && urlToken) {
-          tokenTargets.set(urlOrderId, urlToken);
-          tokenByOrderId.set(urlOrderId, urlToken);
-        }
-        for (const s of savedList) {
-          if (s.isDemo) {
-            merged.set(s.orderId, demoToDisplayOrder(s));
-          } else if (s.trackingToken) {
-            tokenTargets.set(s.orderId, s.trackingToken);
+        // Strict isolation:
+        // - Signed-in users ONLY see orders belonging to their Firebase UID (never localStorage guest orders).
+        // - Guest users ONLY see guest orders saved on this device (or opened via an explicit tracking link).
+        if (configured && user) {
+          const idToken = await user.getIdToken();
+          const res = await fetch("/api/orders/track", {
+            headers: { Authorization: `Bearer ${idToken}` },
+            cache: "no-store",
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { orders?: TrackedOrderView[] };
+            for (const item of data.orders ?? []) {
+              merged.set(item.orderId, item);
+            }
           }
-        }
 
-        // 2. Fetch live status for all guest/link-tracked orders
-        const guestFetches = [...tokenTargets.entries()].map(async ([oid, tok]) => {
-          try {
-            const res = await fetch(
-              `/api/orders/track?orderId=${encodeURIComponent(oid)}&token=${encodeURIComponent(tok)}`,
+          // Only if the user explicitly opened a direct guest tracking link in the URL bar,
+          // display that specific linked order clearly tagged as "Opened via Tracking Link".
+          if (urlOrderId && urlToken && !merged.has(urlOrderId)) {
+            const linkRes = await fetch(
+              `/api/orders/track?orderId=${encodeURIComponent(urlOrderId)}&token=${encodeURIComponent(urlToken)}`,
               { cache: "no-store" }
             );
-            if (!res.ok) return null;
-            const data = (await res.json()) as { order?: TrackedOrderView };
-            if (!data.order) return null;
-
-            // Ensure link-opened guest orders are also saved on this device
-            saveTrackedOrder({
-              orderId: data.order.orderId,
-              trackingToken: tok,
-              subtotal: data.order.subtotal,
-              paymentMethod: data.order.paymentMethod,
-              deliveryDate: data.order.deliveryDate,
-              zone: data.order.zone,
-              deliveryWindow: data.order.deliveryWindow,
-              itemsSummary: data.order.items.map(
-                (i) => `${i.qty}× ${i.mode.toUpperCase()} ${i.dishName}`
-              ),
-              isGuest: data.order.isGuest,
-              createdAt: data.order.createdAt ?? new Date().toISOString(),
-            });
-
-            return { ...data.order, trackingToken: tok } satisfies DisplayOrder;
-          } catch {
-            return null;
-          }
-        });
-
-        // 3. Fetch signed-in customer's account orders (if signed in)
-        let accountOrders: DisplayOrder[] = [];
-        if (configured && user) {
-          try {
-            const idToken = await user.getIdToken();
-            const res = await fetch("/api/orders/track", {
-              headers: { Authorization: `Bearer ${idToken}` },
-              cache: "no-store",
-            });
-            if (res.ok) {
-              const data = (await res.json()) as { orders?: TrackedOrderView[] };
-              accountOrders = (data.orders ?? []).map((o) => ({
-                ...o,
-                trackingToken: tokenByOrderId.get(o.orderId),
-              }));
+            if (linkRes.ok) {
+              const linkData = (await linkRes.json()) as { order?: TrackedOrderView };
+              if (linkData.order) {
+                merged.set(linkData.order.orderId, {
+                  ...linkData.order,
+                  trackingToken: urlToken,
+                  openedViaLink: true,
+                });
+              }
             }
-          } catch {
-            // Keep guest orders visible even if account fetch fails
+          }
+        } else {
+          // Guest mode: load guest-only orders saved in this browser + optional URL tracking link
+          const savedList = loadSavedGuestOrders();
+          const tokenTargets = new Map<string, string>();
+          if (urlOrderId && urlToken) {
+            tokenTargets.set(urlOrderId, urlToken);
+          }
+          for (const s of savedList) {
+            if (s.isDemo) {
+              merged.set(s.orderId, demoToDisplayOrder(s));
+            } else if (s.trackingToken) {
+              tokenTargets.set(s.orderId, s.trackingToken);
+            }
+          }
+
+          const guestFetches = [...tokenTargets.entries()].map(async ([oid, tok]) => {
+            try {
+              const res = await fetch(
+                `/api/orders/track?orderId=${encodeURIComponent(oid)}&token=${encodeURIComponent(tok)}`,
+                { cache: "no-store" }
+              );
+              if (!res.ok) return null;
+              const data = (await res.json()) as { order?: TrackedOrderView };
+              if (!data.order || !data.order.isGuest) return null;
+
+              saveGuestTrackedOrder({
+                orderId: data.order.orderId,
+                trackingToken: tok,
+                subtotal: data.order.subtotal,
+                paymentMethod: data.order.paymentMethod,
+                deliveryDate: data.order.deliveryDate,
+                zone: data.order.zone,
+                deliveryWindow: data.order.deliveryWindow,
+                itemsSummary: data.order.items.map(
+                  (i) => `${i.qty}× ${i.mode.toUpperCase()} ${i.dishName}`
+                ),
+                isGuest: true,
+                createdAt: data.order.createdAt ?? new Date().toISOString(),
+              });
+
+              return { ...data.order, trackingToken: tok } satisfies DisplayOrder;
+            } catch {
+              return null;
+            }
+          });
+
+          const guestResults = await Promise.all(guestFetches);
+          for (const item of guestResults) {
+            if (item) merged.set(item.orderId, item);
           }
         }
 
-        const guestResults = await Promise.all(guestFetches);
-        for (const item of guestResults) {
-          if (item) merged.set(item.orderId, item);
-        }
-        for (const item of accountOrders) {
-          merged.set(item.orderId, item);
-        }
-
-        // If URL specified an orderId that failed to load, show helpful error
         if (urlOrderId && !merged.has(urlOrderId)) {
           setError(
             "We couldn't open that tracking link. Make sure you copied the complete link or sign in with the account used to place the order."
@@ -265,16 +274,17 @@ export function OrderTrackerClient() {
         setRefreshing(false);
       }
     },
-    [configured, user]
+    [authLoading, configured, user]
   );
 
   useEffect(() => {
+    if (authLoading) return;
     void loadOrders(false);
     const interval = window.setInterval(() => {
       void loadOrders(false);
     }, 15_000);
     return () => window.clearInterval(interval);
-  }, [loadOrders]);
+  }, [authLoading, loadOrders]);
 
   async function handleCopyLink(orderId: string, trackingToken?: string) {
     try {
@@ -286,6 +296,11 @@ export function OrderTrackerClient() {
     } catch {
       // Ignore clipboard failure
     }
+  }
+
+  function handleClearGuestOrders() {
+    clearSavedGuestOrders();
+    setOrders([]);
   }
 
   return (
@@ -324,10 +339,24 @@ export function OrderTrackerClient() {
           </div>
         </div>
 
-        {configured && !user && (
+        {configured && user ? (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#0F8A5F]/20 bg-[#E8F6F0]/50 px-3 py-2">
+            <p className="truncate text-xs font-semibold text-[#1F2421]">
+              Account: <strong>{user.email ?? user.displayName ?? "Signed-in Customer"}</strong>
+            </p>
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#E7E2D9] bg-white px-2.5 text-[11px] font-bold text-[#525B56] hover:text-[#1F2421]"
+            >
+              <LogOut className="h-3 w-3" />
+              Sign Out
+            </button>
+          </div>
+        ) : configured && !authLoading ? (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#0F8A5F]/20 bg-[#FAF8F5] px-3 py-2.5">
             <p className="text-xs text-[#525B56]">
-              Viewing guest orders saved on this device. Signed in on another phone?
+              Viewing guest orders saved on this device. Ordered with a Google account?
             </p>
             <button
               type="button"
@@ -338,7 +367,7 @@ export function OrderTrackerClient() {
               Sign in with Google
             </button>
           </div>
-        )}
+        ) : null}
       </header>
 
       {error && (
@@ -350,17 +379,20 @@ export function OrderTrackerClient() {
         </div>
       )}
 
-      {loading ? (
+      {loading || authLoading ? (
         <div className="space-y-3">
           <div className="h-48 animate-pulse rounded-2xl border border-[#E7E2D9] bg-white" />
         </div>
       ) : orders.length === 0 ? (
         <section className="space-y-3 rounded-2xl border border-[#E7E2D9] bg-white p-8 text-center shadow-xs">
           <ShoppingBag className="mx-auto h-10 w-10 text-[#0F8A5F]/60" />
-          <p className="text-base font-extrabold text-[#1F2421]">No tracked orders on this device yet</p>
+          <p className="text-base font-extrabold text-[#1F2421]">
+            {user ? "No orders on this account yet" : "No guest orders tracked on this device yet"}
+          </p>
           <p className="text-xs leading-relaxed text-[#525B56]">
-            Place an order as a guest or with your Google account and its live status will appear
-            right here automatically.
+            {user
+              ? "Orders placed while signed into this Google account will appear here automatically."
+              : "Place an order as a guest or with your Google account and its live status will appear right here."}
           </p>
           <Link
             href="/"
@@ -386,7 +418,11 @@ export function OrderTrackerClient() {
                   <div>
                     <p className="text-xs font-bold text-[#525B56] tabular-nums">
                       Ref: {order.orderId}
-                      {order.isGuest ? " • Guest" : ""}
+                      {order.openedViaLink
+                        ? " • Opened via Tracking Link"
+                        : order.isGuest
+                          ? " • Guest"
+                          : ""}
                       {order.isDemo ? " • Preview" : ""}
                     </p>
                     <h2 className="mt-0.5 text-base font-extrabold text-[#1F2421] tabular-nums">
@@ -506,6 +542,17 @@ export function OrderTrackerClient() {
               </article>
             );
           })}
+
+          {!user && orders.length > 0 && (
+            <button
+              type="button"
+              onClick={handleClearGuestOrders}
+              className="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#E7E2D9] bg-white px-3 text-xs font-semibold text-[#525B56] hover:text-[#991B1B]"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Clear Guest Tracking History on This Device
+            </button>
+          )}
         </div>
       )}
     </main>

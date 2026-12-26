@@ -39,7 +39,7 @@ import {
 } from "@/lib/checkout-deeplink";
 import { getFirebaseServices } from "@/lib/firebase/client";
 import { COLLECTIONS, STORAGE_PATHS } from "@/lib/firebase/collections";
-import { buildTrackingPath, saveTrackedOrder } from "@/lib/guest-tracking";
+import { buildTrackingPath, saveGuestTrackedOrder } from "@/lib/guest-tracking";
 import { computeRtcUnitPricing, formatPhp } from "@/lib/pricing";
 import { getActiveCutoffSchedule } from "@/lib/time";
 import type {
@@ -315,7 +315,7 @@ export function CheckoutClient({
         await new Promise((r) => window.setTimeout(r, 400));
         setUploadProgress(100);
         const demoOrderId = `DEMO-${Date.now().toString(36).toUpperCase()}`;
-        saveTrackedOrder({
+        saveGuestTrackedOrder({
           orderId: demoOrderId,
           subtotal,
           paymentMethod,
@@ -399,18 +399,20 @@ export function CheckoutClient({
       const finalZone = payload.zone ?? assignedZone.id;
       const finalWindow = payload.deliveryWindow ?? assignedZone.window;
 
-      saveTrackedOrder({
-        orderId,
-        trackingToken,
-        subtotal: finalSubtotal,
-        paymentMethod,
-        deliveryDate: finalDeliveryDate,
-        zone: finalZone,
-        deliveryWindow: finalWindow,
-        itemsSummary,
-        isGuest: isGuestOrder,
-        createdAt: new Date().toISOString(),
-      });
+      if (isGuestOrder) {
+        saveGuestTrackedOrder({
+          orderId,
+          trackingToken,
+          subtotal: finalSubtotal,
+          paymentMethod,
+          deliveryDate: finalDeliveryDate,
+          zone: finalZone,
+          deliveryWindow: finalWindow,
+          itemsSummary,
+          isGuest: true,
+          createdAt: new Date().toISOString(),
+        });
+      }
 
       // Cash on Delivery (COD): skip receipt upload & OCR
       if (paymentMethod === "cod") {

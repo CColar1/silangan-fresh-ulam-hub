@@ -424,14 +424,14 @@ export async function POST(request: Request) {
       const editableUntilTs = Timestamp.fromDate(schedule.cutoffDate);
 
       const paymentMethod = body.paymentMethod === "cod" ? "cod" : "qrph";
-      const trackingToken = generateTrackingToken();
-      const trackingTokenHash = hashTrackingToken(trackingToken);
+      const trackingToken = isGuest ? generateTrackingToken() : undefined;
+      const trackingTokenHash = trackingToken ? hashTrackingToken(trackingToken) : undefined;
 
       tx.set(orderRef, {
         id: orderRef.id,
         customerUid,
         isGuest,
-        trackingTokenHash,
+        ...(trackingTokenHash ? { trackingTokenHash } : {}),
         deliveryDate: schedule.deliveryDate,
         customer: {
           name: customerName,
@@ -462,7 +462,7 @@ export async function POST(request: Request) {
 
       return {
         orderId: orderRef.id,
-        trackingToken,
+        ...(trackingToken ? { trackingToken } : {}),
         isGuest,
         subtotal: finalSubtotal,
         paymentMethod,

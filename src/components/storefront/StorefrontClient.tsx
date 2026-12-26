@@ -3,10 +3,11 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Bike, PackageSearch, ShoppingBag, Sparkles, Store } from "lucide-react";
+import { useAuth } from "@/components/auth/AuthProvider";
 import { useCart } from "@/components/cart/CartProvider";
 import { InstallPromptCard } from "@/components/pwa/InstallPromptCard";
 import { useStorefrontData } from "@/hooks/useStorefrontData";
-import { loadSavedTrackedOrders } from "@/lib/guest-tracking";
+import { loadSavedGuestOrders } from "@/lib/guest-tracking";
 import { formatPhp } from "@/lib/pricing";
 import type { DishMode, MenuItem, StoreSettings } from "@/types";
 import { CutoffCountdownBanner } from "./CutoffCountdownBanner";
@@ -28,13 +29,14 @@ export function StorefrontClient({
     initialSettings,
     initialMenuItems,
   });
+  const { user } = useAuth();
   const { totalItemsCount, totalRtcPouches, totalRtePouches, subtotal } = useCart();
   const [filter, setFilter] = useState<CatalogFilter>("all");
   const [trackedCount, setTrackedCount] = useState(0);
 
   useEffect(() => {
-    setTrackedCount(loadSavedTrackedOrders().length);
-  }, []);
+    setTrackedCount(user ? 0 : loadSavedGuestOrders().length);
+  }, [user]);
 
   const forcedMode: DishMode | null = filter === "all" ? null : filter;
 
